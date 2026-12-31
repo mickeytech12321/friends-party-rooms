@@ -1,4 +1,4 @@
-// End-to-end test of the deployed elso7ab-rooms Worker against real Supabase.
+// End-to-end test of a deployed rooms Worker (WORKER_URL env, default legacy elso7ab-rooms) against real Supabase.
 // Creates test users via Auth admin API (service key fetched at runtime, never
 // printed), plays full Autobus + Trivia matches over WebSocket, checks room
 // cap / reconnect / host-leave, and verifies match rows landed in Supabase.
@@ -10,7 +10,7 @@ import { TRIVIA_CONTENT } from '../../takeover/data/trivia-content.ts';
 
 const REF = 'tggilftggqetcxiadxwd';
 const SB = `https://${REF}.supabase.co`;
-const WORKER = 'https://elso7ab-rooms.by-m1ckey.workers.dev';
+const WORKER = process.env.WORKER_URL || 'https://elso7ab-rooms.by-m1ckey.workers.dev';
 const API_PY = `${homedir()}/workspace/custom-connectors/custom.supabase/bin/api.py`;
 
 function fetchServiceKey() {
@@ -84,7 +84,7 @@ class Client {
   }
   connect(tokenOverride) {
     return new Promise((resolve, reject) => {
-      this.ws = new WebSocket(`wss://elso7ab-rooms.by-m1ckey.workers.dev/rooms/${this.code}/ws`);
+      this.ws = new WebSocket(`${WORKER.replace(/^http/, 'ws')}/rooms/${this.code}/ws`);
       const to = setTimeout(() => reject(new Error('ws connect timeout')), 15000);
       this.ws.onopen = () => {
         clearTimeout(to);
@@ -276,8 +276,15 @@ async function main() {
   /* ---------- verify DB rows ---------- */
   await sleep(1500);
   for (const [label, mid] of [['autobus', matchId], ['trivia', tMatchId]]) {
-    const m = await (await fetch(`${SB}/rest/v1/party_matches?id=eq.${mid}&select=*`, { headers: sbHeaders })).json();
-    const ps = await (await fetch(`${SB}/rest/v1/party_match_players?match_id=eq.${mid}&select=*&order=rank.asc`, { headers: sbHeaders })).json();
+    // Dual-compat: friends_party_* after the DB rename, party_* before it.
+    const fetchRows = async (table, query) => {
+      const rows = await (await fetch(`${SB}/rest/v1/${table}?${query}`, { headers: sbHeaders })).json().catch(() => []);
+      return Array.isArray(rows) ? rows : [];
+    };
+    let m = await fetchRows('friends_party_matches', `id=eq.${mid}&select=*`);
+    if (!m.length) m = await fetchRows('party_matches', `id=eq.${mid}&select=*`);
+    let ps = await fetchRows('friends_party_match_players', `match_id=eq.${mid}&select=*&order=rank.asc`);
+    if (!ps.length) ps = await fetchRows('party_match_players', `match_id=eq.${mid}&select=*&order=rank.asc`);
     check(`${label} match row in Supabase`, m.length === 1 && m[0].winner_id === A.id && Array.isArray(m[0].rounds) && m[0].rounds.length === 2,
       m.length ? `mode=${m[0].mode} rounds=${m[0].rounds.length}` : 'missing');
     check(`${label} match_players rows`, ps.length === 2 && ps[0].is_winner === true && ps[0].rank === 1, JSON.stringify(ps.map(p => ({ s: p.score, r: p.rank, w: p.is_winner }))));
@@ -322,7 +329,7 @@ async function main() {
   back.close(); joinClosed.close();
 
   const failed = results.filter((r) => !r.ok);
-  const md = `# Elso7ab Party backend test results\n\nRun: ${new Date().toISOString()}\nWorker: ${WORKER}\n\n` +
+  const md = `# Friends Party backend test results\n\nRun: ${new Date().toISOString()}\nWorker: ${WORKER}\n\n` +
     results.map((r) => `- ${r.ok ? 'PASS' : 'FAIL'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`).join('\n') +
     `\n\nTotal: ${results.length - failed.length}/${results.length} passed.\n`;
   writeFileSync(new URL('../test-results.md', import.meta.url), md);

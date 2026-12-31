@@ -1,11 +1,13 @@
 /**
- * Content loading: Supabase party_packs / party_questions when available,
- * bundled seed data as offline fallback.
+ * Content loading: Supabase friends_party_packs / friends_party_questions
+ * when available (party_* fallback until the DB rename migration runs —
+ * see lib/db-tables.ts), bundled seed data as offline fallback.
  */
 
 import { AUTOBUS_PACKS } from '@/data/autobus-content';
 import { TRIVIA_PACKS } from '@/data/trivia-content';
 import { getSupabase } from '@/lib/supabase';
+import { DB_TABLES, withTableFallback } from '@/lib/db-tables';
 import type { AutobusCategory, AutobusPack, CategoryGroup, TriviaPack, TriviaQuestion } from '@/lib/types';
 
 export interface PartyContent {
@@ -60,15 +62,21 @@ function parseAccepted(raw: unknown, fallback: string): string[] {
 async function loadFromSupabase(): Promise<PartyContent | null> {
   const supabase = getSupabase();
   if (!supabase) return null;
-  const [packsRes, questionsRes] = await Promise.all([
-    supabase.from('party_packs').select('id,kind,name,emoji,blurb,categories,sort').eq('published', true).order('sort', { ascending: true }),
-    supabase.from('party_questions').select('id,pack_id,question,answer,accepted,hint,sort').eq('published', true).order('sort', { ascending: true }),
+  const [packsData, questionsData] = await Promise.all([
+    withTableFallback(DB_TABLES.packs, async (table) => {
+      const res = await supabase.from(table).select('id,kind,name,emoji,blurb,categories,sort').eq('published', true).order('sort', { ascending: true });
+      return res.error ? null : res.data;
+    }),
+    withTableFallback(DB_TABLES.questions, async (table) => {
+      const res = await supabase.from(table).select('id,pack_id,question,answer,accepted,hint,sort').eq('published', true).order('sort', { ascending: true });
+      return res.error ? null : res.data;
+    }),
   ]);
-  if (packsRes.error || !packsRes.data || packsRes.data.length === 0) return null;
+  if (!packsData || packsData.length === 0) return null;
 
   const questionsByPack = new Map<string, TriviaQuestion[]>();
-  if (!questionsRes.error && questionsRes.data) {
-    for (const row of questionsRes.data) {
+  if (questionsData) {
+    for (const row of questionsData) {
       const rec = row as Record<string, unknown>;
       const packId = asString(rec.pack_id);
       const answer = asString(rec.answer);
@@ -86,7 +94,7 @@ async function loadFromSupabase(): Promise<PartyContent | null> {
 
   const autobusPacks: AutobusPack[] = [];
   const triviaPacks: TriviaPack[] = [];
-  for (const row of packsRes.data) {
+  for (const row of packsData) {
     const rec = row as Record<string, unknown>;
     const id = asString(rec.id);
     const kind = asString(rec.kind);

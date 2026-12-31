@@ -9,23 +9,27 @@ import { describe, it } from "node:test";
 import ts from "typescript";
 
 const root = new URL("..", import.meta.url).pathname;
-const outDir = mkdtempSync(join(tmpdir(), "elso7ab-tests-"));
+const outDir = mkdtempSync(join(tmpdir(), "friends-party-tests-"));
 
 function transpile(rel, outName) {
   const source = readFileSync(join(root, rel), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   });
-  const rewritten = outputText.replaceAll("@/lib/room-code", "./room-code.mjs");
+  const rewritten = outputText
+    .replaceAll("@/lib/room-code", "./room-code.mjs")
+    .replaceAll("@/lib/storage", "./storage.mjs");
   writeFileSync(join(outDir, outName), rewritten);
 }
 
 transpile("lib/room-code.ts", "room-code.mjs");
+transpile("lib/storage.ts", "storage.mjs");
 transpile("lib/central-auth.ts", "central-auth.mjs");
 
 const central = await import(join(outDir, "central-auth.mjs"));
 
-const GAME = "https://elso7ab-party-by-m1ckey.vercel.app";
+const GAME = "https://friends-party-by-m1ckey.vercel.app";
+const LEGACY_GAME = "https://elso7ab-party-by-m1ckey.vercel.app";
 
 function stubWindow(hash, pathname = "/play", search = "?join=ABC234") {
   let replaced = "";
@@ -46,7 +50,7 @@ describe("central accounts login", () => {
 
   it("consumes the token-hash handoff with its claim and strips it all", () => {
     const replaced = stubWindow(
-      "#sb_token_hash=HASH123&sb_type=magiclink&sb_dest=https%3A%2F%2Felso7ab-party-by-m1ckey.vercel.app&sb_exp=9999999999&sb_sig=SIG&keep=1"
+      "#sb_token_hash=HASH123&sb_type=magiclink&sb_dest=https%3A%2F%2Ffriends-party-by-m1ckey.vercel.app&sb_exp=9999999999&sb_sig=SIG&keep=1"
     );
     assert.deepEqual(central.consumeFragmentHandoff(), {
       kind: "token_hash",
@@ -134,9 +138,37 @@ describe("signed handoff claim (local simulation, ephemeral Ed25519 key)", () =>
     assert.equal(
       await central.verifyHandoffClaim(handoff, {
         ...opts(),
-        origin: "https://elso7ab-party-by-m1ckey-mickeytech12321s-projects.vercel.app",
+        origin: "https://friends-party-by-m1ckey-mickeytech12321s-projects.vercel.app",
       }),
       true
+    );
+  });
+
+  it("legacy and new production hosts are one equivalence class", async () => {
+    // Claim signed for the legacy origin verifies on the new origin...
+    const legacyClaim = await signedHandoff({ dest: LEGACY_GAME });
+    assert.equal(await central.verifyHandoffClaim(legacyClaim, opts()), true);
+    // ...and a claim signed for the new origin verifies on the legacy one.
+    const newClaim = await signedHandoff();
+    assert.equal(
+      await central.verifyHandoffClaim(newClaim, { ...opts(), origin: LEGACY_GAME }),
+      true
+    );
+    assert.equal(central.canonicalGameOrigin(LEGACY_GAME), GAME);
+    // Link origins stay in their own era so login return_to never depends
+    // on a host the visitor did not start from.
+    assert.equal(central.preferredGameOrigin(LEGACY_GAME), LEGACY_GAME);
+    assert.equal(
+      central.preferredGameOrigin(
+        "https://elso7ab-party-by-m1ckey-mickeytech12321s-projects.vercel.app"
+      ),
+      LEGACY_GAME
+    );
+    assert.equal(
+      central.preferredGameOrigin(
+        "https://friends-party-by-m1ckey-mickeytech12321s-projects.vercel.app"
+      ),
+      GAME
     );
   });
 

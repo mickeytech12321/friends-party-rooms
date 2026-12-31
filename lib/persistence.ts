@@ -1,10 +1,14 @@
 /**
  * Local persistence (solo bests, local match history) + Supabase stats reads.
- * Online match results are written by the Worker into party_matches /
- * party_match_players; the profile page reads them from there.
+ * Online match results are written by the Worker into
+ * friends_party_matches / friends_party_match_players (party_* fallback
+ * until the DB rename migration runs — see lib/db-tables.ts); the
+ * profile page reads them from there.
  */
 
 import { getSupabase } from '@/lib/supabase';
+import { DB_TABLES, withTableFallback } from '@/lib/db-tables';
+import { STORAGE_KEYS, migratedGet, migratedSet, type StorageKeyPair } from '@/lib/storage';
 import type { ModeId } from '@/lib/types';
 
 export interface SoloBest {
@@ -25,22 +29,22 @@ export interface LocalMatchRecord {
   context: 'solo' | 'local' | 'online-mock';
 }
 
-const BESTS_KEY = 'elso7ab-solo-bests';
-const MATCHES_KEY = 'elso7ab-local-matches';
-const NAME_KEY = 'elso7ab-display-name';
+const BESTS_KEY = STORAGE_KEYS.soloBests;
+const MATCHES_KEY = STORAGE_KEYS.localMatches;
+const NAME_KEY = STORAGE_KEYS.displayName;
 
-function readJson<T>(key: string, fallback: T): T {
+function readJson<T>(key: StorageKeyPair, fallback: T): T {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = migratedGet(window.localStorage, key);
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
   }
 }
 
-function writeJson(key: string, value: unknown): void {
+function writeJson(key: StorageKeyPair, value: unknown): void {
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    migratedSet(window.localStorage, key, JSON.stringify(value));
   } catch {
     // storage full/unavailable — non-fatal
   }
@@ -80,7 +84,7 @@ export function loadLocalMatches(): LocalMatchRecord[] {
 export function loadDisplayName(): string {
   if (typeof window === 'undefined') return '';
   try {
-    return window.localStorage.getItem(NAME_KEY) ?? '';
+    return migratedGet(window.localStorage, NAME_KEY) ?? '';
   } catch {
     return '';
   }
@@ -88,7 +92,7 @@ export function loadDisplayName(): string {
 
 export function saveDisplayName(name: string): void {
   try {
-    window.localStorage.setItem(NAME_KEY, name);
+    migratedSet(window.localStorage, NAME_KEY, name);
   } catch {
     // ignore
   }
@@ -113,17 +117,27 @@ export async function loadOnlineStats(userId: string): Promise<OnlineStats> {
   const empty: OnlineStats = { games: 0, wins: 0, bestScore: 0, recent: [] };
   const supabase = getSupabase();
   if (!supabase) return empty;
-  const { data, error } = await supabase
-    .from('party_match_players')
-    .select('match_id, score, rank, is_winner, party_matches(mode, pack_id, finished_at)')
-    .eq('player_id', userId)
-    .order('match_id', { ascending: false })
-    .limit(50);
-  if (error || !data) return empty;
-  const rows = data as Array<Record<string, unknown>>;
+  // The embedded relation name follows the table name, so each attempt
+  // selects from its own era's tables and reports which key holds the match.
+  const found = await withTableFallback(DB_TABLES.matchPlayers, async (table) => {
+    const matchesTable =
+      table === DB_TABLES.matchPlayers.current
+        ? DB_TABLES.matches.current
+        : DB_TABLES.matches.legacy;
+    const { data, error } = await supabase
+      .from(table)
+      .select(`match_id, score, rank, is_winner, ${matchesTable}(mode, pack_id, finished_at)`)
+      .eq('player_id', userId)
+      .order('match_id', { ascending: false })
+      .limit(50);
+    if (error || !data || data.length === 0) return null;
+    return { rows: data as unknown as Array<Record<string, unknown>>, matchesTable };
+  });
+  if (!found) return empty;
+  const { rows, matchesTable } = found;
   const recent = rows.map((row) => {
-    const match = (typeof row.party_matches === 'object' && row.party_matches !== null
-      ? (row.party_matches as Record<string, unknown>)
+    const match = (typeof row[matchesTable] === 'object' && row[matchesTable] !== null
+      ? (row[matchesTable] as Record<string, unknown>)
       : {}) as Record<string, unknown>;
     return {
       matchId: String(row.match_id ?? ''),

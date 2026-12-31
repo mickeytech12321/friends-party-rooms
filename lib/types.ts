@@ -1,7 +1,7 @@
 /**
- * Shared domain types for Elso7ab Party.
+ * Shared domain types for Friends Party.
  * Content types are used by the bundled seed data and by the Supabase
- * party_packs / party_questions mapping in lib/content.ts.
+ * friends_party_packs / friends_party_questions (party_* until the DB rename) mapping in lib/content.ts.
  */
 
 export type Lang = 'ar' | 'en';

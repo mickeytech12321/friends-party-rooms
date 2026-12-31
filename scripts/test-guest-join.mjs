@@ -17,7 +17,7 @@ globalThis.fetch = async (url, init) => {
     return Response.json({ success: captchaOk });
   }
   if (u.includes('/rest/v1/profiles')) return Response.json([]);
-  if (u.includes('/rest/v1/party_')) return new Response(null, { status: 201 });
+  if (u.includes('/rest/v1/party_') || u.includes('/rest/v1/friends_party_')) return new Response(null, { status: 201 });
   return realFetch(url, init);
 };
 
@@ -75,9 +75,9 @@ env.PARTY_ROOM = {
   get: () => ({ fetch: (url, init) => room.fetch(new Request(url, init)) }),
 };
 async function guestJoinHttp(name, invite, deviceId = 'dev-1', token = 'tok', ip = null) {
-  const r = await worker.fetch(new Request('https://elso7ab-rooms.by-m1ckey.workers.dev/rooms/ABC234/guest-join', {
+  const r = await worker.fetch(new Request('https://friends-party-rooms.by-m1ckey.workers.dev/rooms/ABC234/guest-join', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: 'https://elso7ab-party-by-m1ckey.vercel.app', 'CF-Connecting-IP': ip || `10.0.0.${Math.floor(Math.random()*250)+1}` },
+    headers: { 'Content-Type': 'application/json', Origin: 'https://friends-party-by-m1ckey.vercel.app', 'CF-Connecting-IP': ip || `10.0.0.${Math.floor(Math.random()*250)+1}` },
     body: JSON.stringify({ name, avatarSeed: 'portrait-2', invite, turnstileToken: token, deviceId }),
   }), env);
   return { status: r.status, body: await r.json().catch(() => ({})) };
@@ -130,9 +130,9 @@ check('guest cannot rotate invite', res.status === 403);
 
 // Guest cannot create a room (front door requires Supabase JWT)
 {
-  const r = await worker.fetch(new Request('https://elso7ab-rooms.by-m1ckey.workers.dev/rooms', {
+  const r = await worker.fetch(new Request('https://friends-party-rooms.by-m1ckey.workers.dev/rooms', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${guestToken}`, 'Content-Type': 'application/json', Origin: 'https://elso7ab-party-by-m1ckey.vercel.app' },
+    headers: { Authorization: `Bearer ${guestToken}`, 'Content-Type': 'application/json', Origin: 'https://friends-party-by-m1ckey.vercel.app' },
     body: JSON.stringify({ displayName: 'سارة' }),
   }), env);
   check('guest cannot create room', r.status === 401, `status ${r.status}`);

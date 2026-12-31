@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 
 const REF = 'tggilftggqetcxiadxwd';
 const SB = `https://${REF}.supabase.co`;
-const WORKER = 'https://elso7ab-rooms.by-m1ckey.workers.dev';
+const WORKER = process.env.WORKER_URL || 'https://elso7ab-rooms.by-m1ckey.workers.dev';
 const API_PY = `${homedir()}/workspace/custom-connectors/custom.supabase/bin/api.py`;
 const SERVICE_KEY = (() => {
   const out = execFileSync('python3', [API_PY, 'request', '--method', 'GET', '--path', `/v1/projects/${REF}/api-keys`], { encoding: 'utf8' });
@@ -26,7 +26,7 @@ class C {
   constructor(tok, code, name) { this.tok = tok; this.code = code; this.name = name; this.state = null; this.errors = []; this.waiters = []; this.closed = false; }
   connect(sendAuth = true) {
     return new Promise((res) => {
-      this.ws = new WebSocket(`wss://elso7ab-rooms.by-m1ckey.workers.dev/rooms/${this.code}/ws`);
+      this.ws = new WebSocket(`${WORKER.replace(/^http/, 'ws')}/rooms/${this.code}/ws`);
       this.ws.onopen = () => { if (sendAuth) this.send({ type: 'auth', payload: { protocolVersion: 1, accessToken: this.tok, displayName: this.name } }); res(); };
       this.ws.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.type === 'room-state') this.state = m.payload.state; if (m.type === 'error') this.errors.push(m.payload); this.waiters = this.waiters.filter((w) => !w()); };
       this.ws.onclose = () => { this.closed = true; this.waiters = this.waiters.filter((w) => !w()); };

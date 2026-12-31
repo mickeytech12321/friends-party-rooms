@@ -36,10 +36,17 @@ import {
   GuestError,
   loadGuestSession,
 } from '@/lib/guest';
+import {
+  STORAGE_KEYS,
+  migratedGet,
+  migratedRemove,
+  migratedSet,
+} from '@/lib/storage';
 
 type Screen = 'entry' | 'room' | 'full' | 'closed' | 'kicked';
 
-const ACTIVE_ROOM_KEY = 'elso7ab-active-room';
+const ACTIVE_ROOM_KEY = STORAGE_KEYS.activeRoom;
+const GUEST_FORM_KEY = STORAGE_KEYS.guestForm;
 
 function PlayInner() {
   const { t, lang } = useLang();
@@ -89,7 +96,7 @@ function PlayInner() {
   const prevStatusRef = useRef<string | null>(null);
   useEffect(() => {
     try {
-      const raw = window.sessionStorage.getItem('elso7ab-guest-form');
+      const raw = migratedGet(window.sessionStorage, GUEST_FORM_KEY);
       if (!raw) return;
       const saved = JSON.parse(raw) as { name?: string; avatar?: string; code?: string };
       if (saved.name) setGuestName(saved.name);
@@ -106,8 +113,9 @@ function PlayInner() {
   }, []);
   useEffect(() => {
     try {
-      window.sessionStorage.setItem(
-        'elso7ab-guest-form',
+      migratedSet(
+        window.sessionStorage,
+        GUEST_FORM_KEY,
         JSON.stringify({ name: guestName, avatar: guestAvatar, code: joinCode }),
       );
     } catch {
@@ -170,12 +178,12 @@ function PlayInner() {
         if (msg.type === 'room-state') {
           setRoomState(msg.payload.state);
           if (msg.payload.state.phase === 'closed') {
-            window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+            migratedRemove(window.sessionStorage, ACTIVE_ROOM_KEY);
             setClosedReason(msg.payload.state.closedReason ?? '');
             setScreen('closed');
           } else {
             // Remember the room so a page refresh rejoins the same seat.
-            window.sessionStorage.setItem(ACTIVE_ROOM_KEY, msg.payload.state.code);
+            migratedSet(window.sessionStorage, ACTIVE_ROOM_KEY, msg.payload.state.code);
             // We're in — the invite deep link has done its job.
             clearPendingJoin();
             clearCentralRedirect();
@@ -213,10 +221,10 @@ function PlayInner() {
             // Kick is removal only (Mickey): show a card with a rejoin
             // CTA back into the same room, account or guest.
             const code2 = normalizeRoomCode(
-              window.sessionStorage.getItem(ACTIVE_ROOM_KEY) ?? '',
+              migratedGet(window.sessionStorage, ACTIVE_ROOM_KEY) ?? '',
             );
             clearGuestSession();
-            window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+            migratedRemove(window.sessionStorage, ACTIVE_ROOM_KEY);
             setInRoomAsGuest(false);
             setRoomState(null);
             setError(null);
@@ -237,7 +245,7 @@ function PlayInner() {
             // to the same room when we know it.
             const known =
               readPendingJoin() ??
-              normalizeRoomCode(window.sessionStorage.getItem(ACTIVE_ROOM_KEY) ?? '');
+              normalizeRoomCode(migratedGet(window.sessionStorage, ACTIVE_ROOM_KEY) ?? '');
             if (isValidRoomCode(known)) {
               savePendingJoin(known);
               markCentralRedirect(known);
@@ -290,7 +298,7 @@ function PlayInner() {
         return false;
       }
       if (err instanceof TransportError && err.code === 'ROOM_NOT_FOUND') {
-        window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+        migratedRemove(window.sessionStorage, ACTIVE_ROOM_KEY);
         clearPendingJoin();
         if (!silent) setError(t('room.notFound'));
         return false;
@@ -419,7 +427,7 @@ function PlayInner() {
   const leaveRoom = useCallback(() => {
     clearGuestSession();
     setInRoomAsGuest(false);
-    window.sessionStorage.removeItem(ACTIVE_ROOM_KEY);
+    migratedRemove(window.sessionStorage, ACTIVE_ROOM_KEY);
     transportRef.current?.send({ type: 'leave', payload: {} });
     transportRef.current?.disconnect();
     transportRef.current = null;
@@ -471,7 +479,7 @@ function PlayInner() {
       })();
       return;
     }
-    const saved = normalizeRoomCode(window.sessionStorage.getItem(ACTIVE_ROOM_KEY) ?? '');
+    const saved = normalizeRoomCode(migratedGet(window.sessionStorage, ACTIVE_ROOM_KEY) ?? '');
     if (!isValidRoomCode(saved)) return;
     setJoinCode(saved);
     void attemptJoin(saved, true);

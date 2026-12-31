@@ -1,8 +1,11 @@
 /**
  * Realtime transports behind one interface.
  * - CloudflareTransport: production Worker HTTP + WebSocket (contract v1).
- * - MockTransport: full local room simulation with bots, used when
- *   NEXT_PUBLIC_PARTY_WORKER_URL is absent (local dev / demo).
+ * - MockTransport: full local room simulation with bots, used when no
+ *   Worker URL is configured (local dev / demo).
+ * Worker rename: rooms stick to the Worker that owns them — see
+ * lib/worker-url.ts (new friends-party-rooms primary once configured,
+ * legacy elso7ab-rooms fallback for rooms created there).
  * UI components only ever talk to RealtimeTransport.
  */
 
@@ -31,7 +34,14 @@ import {
   type ServerMessage,
 } from '@/lib/protocol';
 import { generateRoomCode, isValidRoomCode, MAX_PLAYERS } from '@/lib/room-code';
-import { PARTY_WORKER_URL, isWorkerConfigured } from '@/lib/supabase';
+import {
+  PARTY_WORKER_URL,
+  WORKER_URLS,
+  isWorkerConfigured,
+  knownRoomWorker,
+  rememberRoomWorker,
+  resolveRoomWorker,
+} from '@/lib/worker-url';
 import type { AutobusCategory, TriviaQuestion } from '@/lib/types';
 
 export interface RealtimeTransport {
@@ -71,6 +81,8 @@ export class CloudflareTransport implements RealtimeTransport {
   private code = '';
   private displayName = '';
   private guestToken: string | null = null;
+  /** Worker that owns the current room; every request sticks to it. */
+  private workerUrl = PARTY_WORKER_URL;
   private closedByUser = false;
   private reconnectTimer: number | null = null;
   private reconnectAttempts = 0;
@@ -83,32 +95,75 @@ export class CloudflareTransport implements RealtimeTransport {
   }
 
   async createRoom(settings: RoomSettings, displayName: string): Promise<{ code: string }> {
-    const res = await fetch(`${PARTY_WORKER_URL}/rooms`, {
-      method: 'POST',
-      headers: await this.authHeaders(),
-      body: JSON.stringify({ displayName, settings }),
-    });
-    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) {
-      const err = (body.error ?? {}) as Record<string, unknown>;
-      throw new TransportError(String(err.code ?? 'UNKNOWN'), String(err.message ?? 'Create failed'));
+    const headers = await this.authHeaders();
+    let lastError: unknown = null;
+    // New rooms go to the primary Worker; only a network-level failure
+    // (Worker unreachable) falls through to the legacy fallback. An HTTP
+    // error is a real answer and is surfaced, never retried elsewhere —
+    // retrying could create the room twice under different codes.
+    for (const candidate of WORKER_URLS) {
+      let res: Response;
+      try {
+        res = await fetch(`${candidate}/rooms`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ displayName, settings }),
+        });
+      } catch (error) {
+        lastError = error;
+        continue;
+      }
+      const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        const err = (body.error ?? {}) as Record<string, unknown>;
+        throw new TransportError(String(err.code ?? 'UNKNOWN'), String(err.message ?? 'Create failed'));
+      }
+      const code = String(body.code ?? '');
+      this.workerUrl = candidate;
+      rememberRoomWorker(code, candidate);
+      await this.connect(code, displayName);
+      return { code };
     }
-    const code = String(body.code ?? '');
-    await this.connect(code, displayName);
-    return { code };
+    throw new TransportError(
+      'NETWORK',
+      lastError instanceof Error ? lastError.message : 'Create failed',
+    );
   }
 
   async checkRoom(code: string): Promise<RoomCheckResult> {
     const token = await getAccessToken();
-    const res = await fetch(`${PARTY_WORKER_URL}/rooms/${encodeURIComponent(code)}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) {
+    // Probe order: remembered owner, then primary, then legacy fallback.
+    // A 404 from one Worker only means the room is not in THAT namespace.
+    const remembered = knownRoomWorker(code);
+    const candidates = remembered
+      ? [remembered, ...WORKER_URLS.filter((url) => url !== remembered)]
+      : WORKER_URLS;
+    let lastError: TransportError | null = null;
+    for (const candidate of candidates) {
+      let res: Response;
+      try {
+        res = await fetch(`${candidate}/rooms/${encodeURIComponent(code)}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+      } catch {
+        lastError = new TransportError('NETWORK', 'Network error');
+        continue;
+      }
+      const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (res.ok) {
+        this.workerUrl = candidate;
+        rememberRoomWorker(code, candidate);
+        return body as unknown as RoomCheckResult;
+      }
       const err = (body.error ?? {}) as Record<string, unknown>;
-      throw new TransportError(String(err.code ?? 'ROOM_NOT_FOUND'), String(err.message ?? 'Room not found'));
+      lastError = new TransportError(
+        String(err.code ?? 'ROOM_NOT_FOUND'),
+        String(err.message ?? 'Room not found'),
+      );
+      // Only a not-found answer justifies asking the other Worker.
+      if (res.status !== 404) throw lastError;
     }
-    return body as unknown as RoomCheckResult;
+    throw lastError ?? new TransportError('ROOM_NOT_FOUND', 'Room not found');
   }
 
   async joinRoom(code: string, displayName: string): Promise<void> {
@@ -126,11 +181,14 @@ export class CloudflareTransport implements RealtimeTransport {
   }): Promise<void> {
     const session = await guestJoin(input);
     this.guestToken = session.guestToken;
+    if (session.workerUrl) this.workerUrl = session.workerUrl;
     await this.connect(session.code, session.displayName);
   }
 
   async rejoinAsGuest(session: GuestSession): Promise<void> {
     this.guestToken = session.guestToken;
+    this.workerUrl =
+      session.workerUrl ?? (await resolveRoomWorker(session.code));
     await this.connect(session.code, session.displayName);
   }
 
@@ -140,7 +198,7 @@ export class CloudflareTransport implements RealtimeTransport {
     this.closedByUser = false;
     const token = this.guestToken ? null : await getAccessToken();
     if (!this.guestToken && !token) throw new TransportError('UNAUTHORIZED', 'No access token');
-    const wsBase = PARTY_WORKER_URL.replace(/^http/, 'ws');
+    const wsBase = this.workerUrl.replace(/^http/, 'ws');
     const ws = new WebSocket(`${wsBase}/rooms/${encodeURIComponent(code)}/ws`);
     this.ws = ws;
     await new Promise<void>((resolve, reject) => {

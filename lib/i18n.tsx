@@ -2,10 +2,11 @@
 
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Lang } from '@/lib/types';
+import { STORAGE_KEYS, migratedGet, migratedSet } from '@/lib/storage';
 
 export type { Lang };
 
-const STORAGE_KEY = 'elso7ab-lang';
+const STORAGE_KEY = STORAGE_KEYS.lang;
 
 const ar = {
   'nav.modes': 'الأوضاع',
@@ -571,7 +572,7 @@ const LangContext = createContext<LangContextValue>({
 
 function readStoredLang(): Lang {
   try {
-    const stored = window.localStorage.getItem(STORAGE_KEY);
+    const stored = migratedGet(window.localStorage, STORAGE_KEY);
     return stored === 'en' ? 'en' : 'ar';
   } catch {
     return 'ar';
@@ -596,7 +597,7 @@ export function LangProvider({ children }: { children: React.ReactNode }) {
     root.setAttribute('lang', lang);
     root.setAttribute('dir', lang === 'ar' ? 'rtl' : 'ltr');
     try {
-      window.localStorage.setItem(STORAGE_KEY, lang);
+      migratedSet(window.localStorage, STORAGE_KEY, lang);
     } catch {
       // ignore
     }

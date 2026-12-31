@@ -1,10 +1,11 @@
 import type { Lang } from '@/lib/types';
 import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
+import { STORAGE_KEYS, migratedGet, migratedRemove, migratedSet } from '@/lib/storage';
 
 /**
  * Central accounts login (games-accounts-by-m1ckey.vercel.app).
  *
- * Sign-in happens ONLY on the shared accounts page — Elso7ab Party has no
+ * Sign-in happens ONLY on the shared accounts page — Friends Party has no
  * in-game login form. Signed-out online entry points link there with
  * `return_to` pointing back at this game (room code preserved in the
  * deep link when joining); the accounts page bounces back with a
@@ -16,8 +17,13 @@ import { isValidRoomCode, normalizeRoomCode } from '@/lib/room-code';
  * package as Question Roulette / Guess the Number / Khed3a.
  */
 
-export const GAME_PUBLIC_ORIGIN = 'https://elso7ab-party-by-m1ckey.vercel.app';
+export const GAME_PUBLIC_ORIGIN = 'https://friends-party-by-m1ckey.vercel.app';
 export const GAME_PROJECT_HOST =
+  'friends-party-by-m1ckey-mickeytech12321s-projects.vercel.app';
+/** Pre-rename production hosts, still attached during the transition. */
+export const LEGACY_GAME_PUBLIC_ORIGIN =
+  'https://elso7ab-party-by-m1ckey.vercel.app';
+export const LEGACY_GAME_PROJECT_HOST =
   'elso7ab-party-by-m1ckey-mickeytech12321s-projects.vercel.app';
 
 export const ACCOUNTS_ORIGIN = (
@@ -25,12 +31,34 @@ export const ACCOUNTS_ORIGIN = (
   'https://games-accounts-by-m1ckey.vercel.app'
 ).replace(/\/+$/, '');
 
-/** Production (and its project host) invite links use the public origin;
- * preview deployments keep their own origin so scans land back there. */
+/**
+ * Equivalence class for handoff-claim verification: all four production
+ * hosts (new/legacy public + project hosts) are the same game, so a claim
+ * signed for any of them verifies on any other. Preview deployments keep
+ * their own origin.
+ */
 export function canonicalGameOrigin(origin: string): string {
-  return origin === `https://${GAME_PROJECT_HOST}`
+  return origin === GAME_PUBLIC_ORIGIN ||
+    origin === `https://${GAME_PROJECT_HOST}` ||
+    origin === LEGACY_GAME_PUBLIC_ORIGIN ||
+    origin === `https://${LEGACY_GAME_PROJECT_HOST}`
     ? GAME_PUBLIC_ORIGIN
     : origin;
+}
+
+/**
+ * Origin to put in invite / central-login links for a visitor already on
+ * `origin`. Project hosts map to their own era's public origin; public
+ * origins (new or legacy) and previews stay as they are, so a login
+ * round-trip never depends on the accounts page allowlisting a host the
+ * visitor did not start from.
+ */
+export function preferredGameOrigin(origin: string): string {
+  if (origin === `https://${GAME_PROJECT_HOST}`) return GAME_PUBLIC_ORIGIN;
+  if (origin === `https://${LEGACY_GAME_PROJECT_HOST}`) {
+    return LEGACY_GAME_PUBLIC_ORIGIN;
+  }
+  return origin;
 }
 
 /** Only same-game paths survive as a post-login destination. */
@@ -298,7 +326,7 @@ export function inviteUrlFor(code: string, origin?: string): string {
   return `${base}/play?join=${encodeURIComponent(normalized)}`;
 }
 
-const PENDING_JOIN_KEY = 'elso7ab-pending-join';
+const PENDING_JOIN_KEY = STORAGE_KEYS.pendingJoin;
 const PENDING_JOIN_MAX_AGE_MS = 60 * 60 * 1000;
 
 /** Remember the room a deep link wants us in, across login redirects. */
@@ -306,7 +334,8 @@ export function savePendingJoin(code: string) {
   const normalized = normalizeRoomCode(code);
   if (!isValidRoomCode(normalized)) return;
   try {
-    localStorage.setItem(
+    migratedSet(
+      localStorage,
       PENDING_JOIN_KEY,
       JSON.stringify({ code: normalized, at: Date.now() }),
     );
@@ -317,7 +346,7 @@ export function savePendingJoin(code: string) {
 
 export function readPendingJoin(): string | null {
   try {
-    const raw = localStorage.getItem(PENDING_JOIN_KEY);
+    const raw = migratedGet(localStorage, PENDING_JOIN_KEY);
     if (!raw) return null;
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== 'object') return null;
@@ -337,13 +366,13 @@ export function readPendingJoin(): string | null {
 
 export function clearPendingJoin() {
   try {
-    localStorage.removeItem(PENDING_JOIN_KEY);
+    migratedRemove(localStorage, PENDING_JOIN_KEY);
   } catch {
     /* ignore */
   }
 }
 
-const CENTRAL_REDIRECT_KEY = 'elso7ab-central-redirected';
+const CENTRAL_REDIRECT_KEY = STORAGE_KEYS.centralRedirected;
 
 /**
  * Loop guard for the signed-out deep-link auto-redirect: remember (per tab
@@ -353,7 +382,7 @@ const CENTRAL_REDIRECT_KEY = 'elso7ab-central-redirected';
  */
 export function markCentralRedirect(code: string) {
   try {
-    sessionStorage.setItem(CENTRAL_REDIRECT_KEY, normalizeRoomCode(code));
+    migratedSet(sessionStorage, CENTRAL_REDIRECT_KEY, normalizeRoomCode(code));
   } catch {
     /* ignore */
   }
@@ -362,7 +391,7 @@ export function markCentralRedirect(code: string) {
 export function wasCentralRedirected(code: string): boolean {
   try {
     return (
-      sessionStorage.getItem(CENTRAL_REDIRECT_KEY) ===
+      migratedGet(sessionStorage, CENTRAL_REDIRECT_KEY) ===
       normalizeRoomCode(code)
     );
   } catch {
@@ -372,7 +401,7 @@ export function wasCentralRedirected(code: string): boolean {
 
 export function clearCentralRedirect() {
   try {
-    sessionStorage.removeItem(CENTRAL_REDIRECT_KEY);
+    migratedRemove(sessionStorage, CENTRAL_REDIRECT_KEY);
   } catch {
     /* ignore */
   }

@@ -1,5 +1,5 @@
 /* Friends Party service worker: offline fallback + static asset cache. */
-const CACHE = 'elso7ab-v1';
+const CACHE = 'friends-party-v2';
 const CORE = ['/offline'];
 
 self.addEventListener('install', (event) => {

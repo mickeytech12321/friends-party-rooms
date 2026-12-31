@@ -1,6 +1,14 @@
-// Friends Party realtime Worker + PartyRoom Durable Object. Internal Worker/DO names stay unchanged for compatibility.
-// Contract: takeover/docs/realtime-contract.md (protocolVersion 1).
-// Env: SUPABASE_URL (plain), SUPABASE_SERVICE_KEY (secret), PARTY_ROOM (DO binding).
+// Friends Party realtime Worker + Durable Object room.
+// Deployed as BOTH friends-party-rooms (new, FriendsPartyRoom class) and
+// elso7ab-rooms (legacy, PartyRoom class) during the rename transition;
+// the namespaces are separate, so a room lives on exactly one Worker and
+// the frontend sticks to the owner (lib/worker-url.ts). Same code either
+// way: DB tables friends_party_* with party_* fallback, guest tokens
+// signed with the new salt and verified against new + legacy salts.
+// Contract: docs/realtime-contract.md (protocolVersion 1).
+// Env: SUPABASE_URL + WORKER_SERVICE_NAME (plain), SUPABASE_SERVICE_KEY /
+// TURNSTILE_SECRET_KEY / ADAPTION_API_KEY / GEMINI_API_KEY (secrets),
+// PARTY_ROOM (DO binding), AI, JUDGE_CACHE (KV).
 
 const PROTOCOL = 1;
 const MAX_PLAYERS = 12;
@@ -435,6 +443,39 @@ async function sbUpsert(env, table, rows) {
   });
   if (!res.ok) throw new Error(`supabase upsert ${table} -> ${res.status}`);
 }
+/* Table rename dual-compat: production still has party_* tables; the
+ * migration to friends_party_* has not run. Try the new name first and
+ * fall back to party_* on error (missing table) or an empty read (new
+ * table created but not backfilled yet). Works before, during and after
+ * the migration; delete the fallback once it is verified live. */
+function partyTableNames(logical) {
+  return [`friends_party_${logical}`, `party_${logical}`];
+}
+async function sbGetParty(env, logical, query) {
+  let lastError = null;
+  for (const table of partyTableNames(logical)) {
+    try {
+      const rows = await sbGet(env, `${table}?${query}`);
+      if (Array.isArray(rows) && rows.length > 0) return rows;
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  if (lastError) throw lastError;
+  return [];
+}
+async function sbUpsertParty(env, logical, rows) {
+  let lastError = null;
+  for (const table of partyTableNames(logical)) {
+    try {
+      await sbUpsert(env, table, rows);
+      return table;
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  throw lastError || new Error(`supabase upsert ${logical} failed`);
+}
 async function loadProfileName(env, playerId) {
   try {
     const rows = await sbGet(env, `profiles?id=eq.${encodeURIComponent(playerId)}&select=display_name,username`);
@@ -492,9 +533,15 @@ function b64urlEncode(bytes) {
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
-async function guestHmacKey(env) {
+/* Guest/invite token HMAC salt across the rename: sign with the new
+ * friends-party salt, verify against new AND legacy elso7ab salts so
+ * invites/guest tokens issued by the old Worker (or before this deploy)
+ * keep working. Drop the legacy salt after the old Worker retires. */
+const GUEST_SALT_CURRENT = 'friends-party-guest-v1';
+const GUEST_SALT_LEGACY = 'elso7ab-guest-v1';
+async function guestHmacKey(env, salt = GUEST_SALT_CURRENT) {
   const digest = await crypto.subtle.digest('SHA-256',
-    new TextEncoder().encode(`elso7ab-guest-v1:${env.SUPABASE_SERVICE_KEY || ''}`));
+    new TextEncoder().encode(`${salt}:${env.SUPABASE_SERVICE_KEY || ''}`));
   return crypto.subtle.importKey('raw', digest, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
 async function signGuestToken(env, claims) {
@@ -508,9 +555,13 @@ async function verifyGuestToken(env, token, typ) {
   if (!token || typeof token !== 'string') throw new Error('no token');
   const parts = token.split('.');
   if (parts.length !== 3) throw new Error('bad token');
-  const key = await guestHmacKey(env);
-  const ok = await crypto.subtle.verify('HMAC', key, b64urlToBytes(parts[2]),
-    new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
+  let ok = false;
+  for (const salt of [GUEST_SALT_CURRENT, GUEST_SALT_LEGACY]) {
+    const key = await guestHmacKey(env, salt);
+    ok = await crypto.subtle.verify('HMAC', key, b64urlToBytes(parts[2]),
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
+    if (ok) break;
+  }
   if (!ok) throw new Error('bad signature');
   const claims = b64urlToJson(parts[1]);
   if (claims.typ !== typ) throw new Error('bad typ');
@@ -1030,7 +1081,7 @@ export class PartyRoom {
   async beginMatch() {
     const room = this.room;
     const s = room.settings;
-    const packs = await sbGet(this.env, `party_packs?id=eq.${encodeURIComponent(s.packId)}&published=eq.true&select=*`);
+    const packs = await sbGetParty(this.env, 'packs', `id=eq.${encodeURIComponent(s.packId)}&published=eq.true&select=*`);
     const pack = packs && packs[0];
     if (!pack) throw new Error('pack not found');
     if (pack.kind !== s.mode) throw new Error('pack kind does not match mode');
@@ -1053,7 +1104,7 @@ export class PartyRoom {
       room.questions = [];
       room.totalRounds = s.rounds;
     } else {
-      const qs = await sbGet(this.env, `party_questions?pack_id=eq.${encodeURIComponent(s.packId)}&published=eq.true&order=sort.asc&select=id,question,answer,accepted,hint`);
+      const qs = await sbGetParty(this.env, 'questions', `pack_id=eq.${encodeURIComponent(s.packId)}&published=eq.true&order=sort.asc&select=id,question,answer,accepted,hint`);
       if (!qs.length) throw new Error('pack has no questions');
       room.questions = shuffle(qs).slice(0, Math.min(s.rounds, qs.length));
       room.categories = [];
@@ -1448,7 +1499,7 @@ export class PartyRoom {
       const ranked = [...room.playerOrder]
         .map((id) => room.players[id]).filter((p) => p && p.playedMatch)
         .sort((a, b) => b.score - a.score);
-      await sbUpsert(this.env, 'party_matches', [{
+      await sbUpsertParty(this.env, 'matches', [{
         id: room.matchId,
         room_code: room.code,
         mode: room.settings.mode,
@@ -1468,7 +1519,7 @@ export class PartyRoom {
           score: p.score, rank, is_winner: p.id === room.winnerId,
         };
       });
-      await sbUpsert(this.env, 'party_match_players', rows);
+      await sbUpsertParty(this.env, 'match_players', rows);
       room.matchWritePending = false;
     } catch {
       // retried via alarm
@@ -1676,13 +1727,20 @@ export class PartyRoom {
   }
 }
 
+/* New Worker binds this class name (fresh DO namespace); the legacy
+ * Worker keeps PartyRoom so its existing rooms/data are untouched. */
+export class FriendsPartyRoom extends PartyRoom {}
+
 /* ---------------- Worker (HTTP front door) ---------------- */
-const ALLOWED_ORIGIN_EXACT = new Set(['https://elso7ab-party-by-m1ckey.vercel.app']);
+const ALLOWED_ORIGIN_EXACT = new Set([
+  'https://friends-party-by-m1ckey.vercel.app',
+  'https://elso7ab-party-by-m1ckey.vercel.app',
+]);
 function corsOrigin(request) {
   const origin = request.headers.get('Origin');
   if (!origin) return null;
   if (ALLOWED_ORIGIN_EXACT.has(origin)) return origin;
-  if (/^https:\/\/elso7ab-party[a-z0-9-]*\.vercel\.app$/.test(origin)) return origin;
+  if (/^https:\/\/(friends-party|elso7ab-party)[a-z0-9-]*\.vercel\.app$/.test(origin)) return origin;
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return origin;
   return null;
 }
@@ -1723,7 +1781,7 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
     }
     if (url.pathname === '/health') {
-      return jsonResponse(request, { ok: true, service: 'elso7ab-rooms', protocolVersion: PROTOCOL });
+      return jsonResponse(request, { ok: true, service: env.WORKER_SERVICE_NAME || 'friends-party-rooms', protocolVersion: PROTOCOL });
     }
     const roomMatch = url.pathname.match(/^\/rooms\/([A-Z2-9]{6})(\/ws)?$/);
 
@@ -1833,3 +1891,5 @@ export default {
     return errorResponse(request, 404, 'ROOM_NOT_FOUND', 'Not found');
   },
 };
+
+export { GUEST_SALT_CURRENT, GUEST_SALT_LEGACY, partyTableNames, sbGetParty, sbUpsertParty, signGuestToken, verifyGuestToken };

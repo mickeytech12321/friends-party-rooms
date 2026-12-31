@@ -6,7 +6,7 @@ import { getSupabase } from '@/lib/supabase';
 /**
  * Shared profile-picture seeds by user id, fetched client-side from
  * `profiles.avatar_seed` (Question Roulette pilot pattern — no room
- * protocol change; Elso7ab player ids are Supabase user ids).
+ * protocol change; Friends Party player ids are Supabase user ids).
  * Results are cached per id for the tab session.
  */
 

@@ -5,27 +5,30 @@
  * (refresh rejoins the same seat; closing the tab ends the guest).
  */
 import { getAccessToken } from '@/lib/auth';
-import { PARTY_WORKER_URL } from '@/lib/supabase';
+import { rememberRoomWorker, resolveRoomWorker } from '@/lib/worker-url';
+import { STORAGE_KEYS, migratedGet, migratedRemove, migratedSet } from '@/lib/storage';
 
 export const TURNSTILE_SITE_KEY =
   process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim() ||
   '0x4AAAAAAG06PwXjD6Eex9BM';
 
-const DEVICE_KEY = 'elso7ab-guest-device';
-const SESSION_KEY = 'elso7ab-guest-session';
+const DEVICE_KEY = STORAGE_KEYS.guestDevice;
+const SESSION_KEY = STORAGE_KEYS.guestSession;
 
 export interface GuestSession {
   code: string;
   guestToken: string;
   displayName: string;
+  /** Worker that issued the token / owns the room (rename fallback). */
+  workerUrl?: string;
 }
 
 export function guestDeviceId(): string {
   try {
-    let id = window.localStorage.getItem(DEVICE_KEY);
+    let id = migratedGet(window.localStorage, DEVICE_KEY);
     if (!id) {
       id = crypto.randomUUID();
-      window.localStorage.setItem(DEVICE_KEY, id);
+      migratedSet(window.localStorage, DEVICE_KEY, id);
     }
     return id;
   } catch {
@@ -35,7 +38,7 @@ export function guestDeviceId(): string {
 
 export function saveGuestSession(session: GuestSession): void {
   try {
-    window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    migratedSet(window.sessionStorage, SESSION_KEY, JSON.stringify(session));
   } catch {
     // storage unavailable; the live socket still works
   }
@@ -43,7 +46,7 @@ export function saveGuestSession(session: GuestSession): void {
 
 export function loadGuestSession(): GuestSession | null {
   try {
-    const raw = window.sessionStorage.getItem(SESSION_KEY);
+    const raw = migratedGet(window.sessionStorage, SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as GuestSession;
     return parsed.code && parsed.guestToken ? parsed : null;
@@ -54,7 +57,7 @@ export function loadGuestSession(): GuestSession | null {
 
 export function clearGuestSession(): void {
   try {
-    window.sessionStorage.removeItem(SESSION_KEY);
+    migratedRemove(window.sessionStorage, SESSION_KEY);
   } catch {
     // ignore
   }
@@ -69,10 +72,11 @@ export class GuestError extends Error {
 }
 
 async function workerJson(
+  workerUrl: string,
   path: string,
   init: RequestInit,
 ): Promise<Record<string, unknown>> {
-  const res = await fetch(`${PARTY_WORKER_URL}${path}`, init);
+  const res = await fetch(`${workerUrl}${path}`, init);
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const err = (body.error ?? {}) as Record<string, unknown>;
@@ -92,7 +96,10 @@ export async function guestJoin(input: {
   invite?: string;
   turnstileToken: string;
 }): Promise<GuestSession> {
+  // The guest token is only useful on the Worker that owns the room.
+  const workerUrl = await resolveRoomWorker(input.code);
   const body = await workerJson(
+    workerUrl,
     `/rooms/${encodeURIComponent(input.code)}/guest-join`,
     {
       method: 'POST',
@@ -110,7 +117,9 @@ export async function guestJoin(input: {
     code: input.code,
     guestToken: String(body.guestToken ?? ''),
     displayName: String(body.displayName ?? input.name),
+    workerUrl,
   };
+  rememberRoomWorker(input.code, workerUrl);
   saveGuestSession(session);
   return session;
 }
@@ -130,7 +139,8 @@ export async function inviteAction(
 ): Promise<InviteInfo> {
   const token = await getAccessToken();
   if (!token) throw new GuestError('UNAUTHORIZED', 'No access token');
-  const body = await workerJson(`/rooms/${encodeURIComponent(code)}/invite`, {
+  const workerUrl = await resolveRoomWorker(code);
+  const body = await workerJson(workerUrl, `/rooms/${encodeURIComponent(code)}/invite`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,

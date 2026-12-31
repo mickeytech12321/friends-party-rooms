@@ -10,8 +10,9 @@ const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
 
 export const isSupabaseConfigured = url.length > 0 && anonKey.length > 0;
 
-export const PARTY_WORKER_URL = (process.env.NEXT_PUBLIC_PARTY_WORKER_URL ?? '').replace(/\/+$/, '');
-export const isWorkerConfigured = PARTY_WORKER_URL.length > 0;
+// Worker selection (new friends-party-rooms + legacy elso7ab-rooms
+// fallback, sticky per room) lives in lib/worker-url.ts.
+export { PARTY_WORKER_URL, WORKER_URLS, isWorkerConfigured } from '@/lib/worker-url';
 
 let client: SupabaseClient | null = null;
 let centralHandoff: Promise<void> | null = null;

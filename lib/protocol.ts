@@ -1,6 +1,6 @@
 /**
  * Realtime protocol v1 — mirrors docs/realtime-contract.md exactly.
- * The Cloudflare Worker/PartyRoom Durable Object is authoritative;
+ * The Cloudflare Worker Durable Object (FriendsPartyRoom / legacy PartyRoom) is authoritative;
  * the client sends intents and renders RoomState snapshots.
  */
 

@@ -1,6 +1,13 @@
-// Deploys worker/worker.js as elso7ab-rooms via the Cloudflare connector.
-// Fetches the Supabase service key via the Management API helper at runtime;
-// the key is never printed or written to disk.
+// Deploys worker/worker.js via the Cloudflare connector.
+//   node scripts/deploy-worker.mjs                      -> elso7ab-rooms (legacy, PartyRoom)
+//   node scripts/deploy-worker.mjs friends-party-rooms  -> friends-party-rooms (new, FriendsPartyRoom)
+// Both run the same dual-compat code; namespaces are separate, so rooms
+// never move between them. Fetches the Supabase service key via the
+// Management API helper at runtime and sets it as the SUPABASE_SERVICE_KEY
+// secret; the key is never printed or written to disk. The other secrets
+// (ADAPTION_API_KEY, GEMINI_API_KEY, TURNSTILE_SECRET_KEY) are dashboard-
+// only: keep_bindings preserves them on redeploy, and a brand-new Worker
+// needs Mickey to add them by name in the Cloudflare dashboard.
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -32,6 +39,13 @@ function cfExecute(code) {
   return text;
 }
 
+const WORKER_NAME = process.argv[2] || 'elso7ab-rooms';
+if (!['elso7ab-rooms', 'friends-party-rooms'].includes(WORKER_NAME)) {
+  throw new Error(`unknown worker ${WORKER_NAME} (expected elso7ab-rooms or friends-party-rooms)`);
+}
+const DO_CLASS = WORKER_NAME === 'friends-party-rooms' ? 'FriendsPartyRoom' : 'PartyRoom';
+console.log(`deploying ${WORKER_NAME} (DO class ${DO_CLASS})`);
+
 const serviceKey = fetchServiceKey();
 const workerSource = readFileSync(new URL('../worker/worker.js', import.meta.url), 'utf8');
 
@@ -42,15 +56,16 @@ const metadata = {
   // Turnstile, guest-token secrets) across deploys; explicit bindings win.
   keep_bindings: ['secret_text'],
   bindings: [
-    { type: 'durable_object_namespace', name: 'PARTY_ROOM', class_name: 'PartyRoom' },
+    { type: 'durable_object_namespace', name: 'PARTY_ROOM', class_name: DO_CLASS },
     { type: 'ai', name: 'AI' },
-    // Shared AI-judge verdict cache (all rooms). Namespace: elso7ab-judge-cache.
+    // Shared AI-judge verdict cache (all rooms, both Workers). KV title: friends-party-judge-cache.
     { type: 'kv_namespace', name: 'JUDGE_CACHE', namespace_id: '57d6cab1663041ffa1db77975b8db710' },
     { type: 'plain_text', name: 'AI_JUDGE_MODEL', text: process.env.AI_JUDGE_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
     { type: 'plain_text', name: 'SUPABASE_URL', text: SUPABASE_URL },
+    { type: 'plain_text', name: 'WORKER_SERVICE_NAME', text: WORKER_NAME },
     { type: 'secret_text', name: 'SUPABASE_SERVICE_KEY', text: serviceKey },
   ],
-  migrations: { tag: 'v1', new_sqlite_classes: ['PartyRoom'] },
+  migrations: { tag: 'v1', new_sqlite_classes: [DO_CLASS] },
 };
 
 const code = `async () => {
@@ -60,7 +75,7 @@ const code = `async () => {
     const form = new FormData();
     form.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json" }));
     form.append("worker.js", new Blob([source], { type: "application/javascript+module" }), "worker.js");
-    return cloudflare.request({ method: "PUT", path: \`/accounts/\${accountId}/workers/scripts/elso7ab-rooms\`, body: form });
+    return cloudflare.request({ method: "PUT", path: \`/accounts/\${accountId}/workers/scripts/${WORKER_NAME}\`, body: form });
   }
   let up;
   try {
@@ -71,9 +86,9 @@ const code = `async () => {
     const { migrations, ...rest } = metadata;
     up = await upload(rest);
   }
-  const sub = await cloudflare.request({ method: "POST", path: \`/accounts/\${accountId}/workers/scripts/elso7ab-rooms/subdomain\`, body: { enabled: true } });
+  const sub = await cloudflare.request({ method: "POST", path: \`/accounts/\${accountId}/workers/scripts/${WORKER_NAME}/subdomain\`, body: { enabled: true } });
   const dom = await cloudflare.request({ method: "GET", path: \`/accounts/\${accountId}/workers/subdomain\` });
-  return { uploaded: up.success, scriptId: up.result?.id, subdomainEnabled: sub.success, subdomain: dom.result?.subdomain };
+  return { worker: ${JSON.stringify(WORKER_NAME)}, uploaded: up.success, scriptId: up.result?.id, subdomainEnabled: sub.success, subdomain: dom.result?.subdomain };
 }`;
 
 const result = cfExecute(code);

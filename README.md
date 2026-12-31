@@ -21,7 +21,7 @@ npm run typecheck            # tsc --noEmit
 npx tsx scripts/verify-engine.ts   # engine + mock-match verification
 ```
 
-Without `NEXT_PUBLIC_PARTY_WORKER_URL`, `/play` falls back to a local MockTransport with bots so the full online flow is demoable offline. Without Supabase env vars the app runs in demo mode (solo/local/landing fully work; online uses the mock).
+Without a Worker URL (`NEXT_PUBLIC_FRIENDS_PARTY_WORKER_URL` / legacy `NEXT_PUBLIC_PARTY_WORKER_URL`), `/play` falls back to a local MockTransport with bots so the full online flow is demoable offline. Without Supabase env vars the app runs in demo mode (solo/local/landing fully work; online uses the mock).
 
 ## Architecture
 
@@ -32,8 +32,8 @@ Hybrid backend: **Supabase** for accounts and persistent data, **Cloudflare Work
 - `lib/engine.ts` — pure shared game logic: Autobus scoring, trivia checking, letter pool (excludes ظ ذ ث ض unless allLetters), bot brains. The Worker runs the same rules server-side.
 - `lib/normalize.ts` — Arabic text normalization for answer matching.
 - `lib/supabase.ts`, `lib/auth.ts`, `lib/auth-context.tsx` — Supabase browser client, Turnstile-aware auth helpers (captchaToken in signIn/signUp options), profiles-row ensuring, `/auth/callback` handling PKCE `?code=` and `?token_hash=` magiclink/signup/recovery flows.
-- `lib/content.ts` — loads packs/questions from Supabase `party_packs`/`party_questions` when available, falling back to bundled seed data in `data/`.
-- `lib/persistence.ts` — solo bests + local match history in localStorage; online stats read from `party_match_players`/`party_matches` (written by the Worker).
+- `lib/content.ts` — loads packs/questions from Supabase `friends_party_packs`/`friends_party_questions` (`party_*` fallback until the DB rename) when available, falling back to bundled seed data in `data/`.
+- `lib/persistence.ts` — solo bests + local match history in localStorage; online stats read from `friends_party_match_players`/`friends_party_matches` (`party_*` fallback, written by the Worker).
 - `lib/i18n.tsx` — AR (Egyptian dialect, RTL, default) + EN (LTR) dictionary and language context. Game content stays Arabic in both languages.
 - `lib/room-code.ts` — 6-character unambiguous room codes, `MAX_PLAYERS = 12`.
 
@@ -43,7 +43,7 @@ Hybrid backend: **Supabase** for accounts and persistent data, **Cloudflare Work
 
 ## Adding a mode or pack
 
-- **Pack:** add an entry to `data/autobus-content.ts` or `data/trivia-content.ts` (stable ids), or insert published rows into Supabase `party_packs`/`party_questions` — the client picks them up automatically.
+- **Pack:** add an entry to `data/autobus-content.ts` or `data/trivia-content.ts` (stable ids), or insert published rows into Supabase `party_packs`/`party_questions` (`friends_party_*` after the DB rename) — the client picks them up automatically.
 - **Mode:** add the mode id to `lib/types.ts`, settings handling in `lib/protocol.ts`, scoring in `lib/engine.ts`, round/reveal views under `components/play/`, and wire intents in `lib/transport.ts` + the Worker.
 
 ## Environment
@@ -53,7 +53,8 @@ Hybrid backend: **Supabase** for accounts and persistent data, **Cloudflare Work
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL (gaming project) |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Publishable anon key (never the service key) |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Cloudflare Turnstile site key; email auth is disabled without it |
-| `NEXT_PUBLIC_PARTY_WORKER_URL` | Realtime Worker base URL; absent = mock demo mode |
+| `NEXT_PUBLIC_PARTY_WORKER_URL` | Legacy realtime Worker (elso7ab-rooms); current primary, later the fallback |
+| `NEXT_PUBLIC_FRIENDS_PARTY_WORKER_URL` | New realtime Worker (friends-party-rooms); set only after its secrets + room proof, then it becomes primary |
 
 
 ## Autobus AI judge

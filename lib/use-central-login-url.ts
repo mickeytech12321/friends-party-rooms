@@ -3,8 +3,8 @@
 import { useSyncExternalStore } from 'react';
 import {
   GAME_PUBLIC_ORIGIN,
-  canonicalGameOrigin,
   centralLoginUrl,
+  preferredGameOrigin,
 } from '@/lib/central-auth';
 import type { Lang } from '@/lib/types';
 
@@ -19,7 +19,7 @@ const subscribeNever = () => () => undefined;
 export function useCanonicalOrigin(): string {
   return useSyncExternalStore(
     subscribeNever,
-    () => canonicalGameOrigin(window.location.origin),
+    () => preferredGameOrigin(window.location.origin),
     () => GAME_PUBLIC_ORIGIN,
   );
 }

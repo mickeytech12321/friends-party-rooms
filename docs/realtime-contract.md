@@ -1,14 +1,14 @@
 # Friends Party realtime contract v1
 
-This is the binding contract between the Next.js client and the Cloudflare Worker/PartyRoom Durable Object.
+This is the binding contract between the Next.js client and the Cloudflare Worker Durable Object (FriendsPartyRoom on friends-party-rooms; legacy PartyRoom on elso7ab-rooms — same code, separate namespaces, rooms stick to their owner Worker).
 
 ## HTTP
 
-Base URL comes from `NEXT_PUBLIC_PARTY_WORKER_URL` (for example `https://elso7ab-rooms.<subdomain>.workers.dev`). All HTTP calls require `Authorization: Bearer <Supabase access token>` and return JSON. CORS allows the production/preview app origins and localhost during development.
+Base URL comes from `NEXT_PUBLIC_FRIENDS_PARTY_WORKER_URL` (new Worker, once cut over) with `NEXT_PUBLIC_PARTY_WORKER_URL` as the legacy fallback — see `lib/worker-url.ts`. All HTTP calls require `Authorization: Bearer <Supabase access token>` and return JSON. CORS allows both production origins (friends-party-by-m1ckey.vercel.app and the legacy elso7ab-party-by-m1ckey.vercel.app), their preview hosts, and localhost during development.
 
 - `POST /rooms` body `{ displayName: string, settings: RoomSettings }` → `201 { code: string }`. The code is exactly 6 chars from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no 0/O/1/I/l). The caller becomes host.
 - `GET /rooms/:code` → `{ code, exists: true, phase, playerCount, maxPlayers: 12, full, settings }`, or 404 `{ error: { code: "ROOM_NOT_FOUND", message } }`.
-- `GET /health` → `{ ok: true, service: "elso7ab-rooms", protocolVersion: 1 }` (no auth needed).
+- `GET /health` → `{ ok: true, service: "friends-party-rooms" | "elso7ab-rooms", protocolVersion: 1 }` (no auth needed; service names the Worker that answered).
 
 ## WebSocket
 
@@ -108,15 +108,19 @@ Rules:
 - Autobus scoring: normalized answer must start with the round letter (after normalization, ignoring leading «ال»); unique normalized answer = 10, duplicate = 5, empty/wrong-letter/invalid = 0. Host override flips a category answer between valid and invalid; duplicate groups recompute among valid answers.
 - Trivia scoring: normalized write-in checked against accepted variants; correct = +wager, wrong = −wager. Host override flips correctness.
 - Host leaves → room closes (`phase: 'closed'`, reason `host-left`) per Mickey's standing rule for party rooms. Non-host leaves → seat removed in lobby; during a match the player is marked disconnected/left and their submitted answers stand.
-- Match end: DO writes `party_matches` + `party_match_players` to Supabase idempotently by `matchId`, then broadcasts `finished`.
+- Match end: DO writes `friends_party_matches` + `friends_party_match_players` to Supabase idempotently by `matchId` (`party_*` fallback until the DB rename migration runs), then broadcasts `finished`.
 - Capacity: there is no visible queue. If admission fails with `ROOM_FULL`/`SERVICE_BUSY`, the client keeps the play screen open, retries in the background, and offers solo/local meanwhile.
-- Late joins: a new player who joins after the match started is admitted with `status: 'waiting'` (the 12-player cap counts waiting players). Waiting players receive state snapshots and spectate (round progress, standings) but cannot submit answers, press complete, or be host-overridden, and they never block trivia early reveal. At the next round boundary (next Autobus letter / next trivia question) they become `active` automatically with score 0; joining during the final round keeps them waiting through the results, and they become active in the rematch. Only players who played at least one round get a `party_match_players` row and can win the match. Reconnecting restores the same status (waiting stays waiting until its round arrives).
+- Late joins: a new player who joins after the match started is admitted with `status: 'waiting'` (the 12-player cap counts waiting players). Waiting players receive state snapshots and spectate (round progress, standings) but cannot submit answers, press complete, or be host-overridden, and they never block trivia early reveal. At the next round boundary (next Autobus letter / next trivia question) they become `active` automatically with score 0; joining during the final round keeps them waiting through the results, and they become active in the rematch. Only players who played at least one round get a `friends_party_match_players` (legacy `party_match_players`) row and can win the match. Reconnecting restores the same status (waiting stays waiting until its round arrives).
 
 ## Supabase tables (project tggilftggqetcxiadxwd)
 
-- `party_packs(id text pk, kind text, name text, emoji text, blurb text, categories jsonb, published boolean, sort int, created_at timestamptz)`
-- `party_questions(id text pk, pack_id text fk, question text, answer text, accepted jsonb, hint text, sort int, published boolean)`
-- `party_matches(id uuid pk, room_code text, mode text, pack_id text, host_id uuid, winner_id uuid, settings jsonb, rounds jsonb, started_at timestamptz, finished_at timestamptz)`
-- `party_match_players(match_id uuid fk, player_id uuid, display_name text, score int, rank int, is_winner bool, primary key(match_id, player_id))`
+Live names today are `party_*`; the rename migration to `friends_party_*`
+has not run yet and all code dual-reads/writes (new first, legacy
+fallback), so either era works:
+
+- `friends_party_packs` / `party_packs(id text pk, kind text, name text, emoji text, blurb text, categories jsonb, published boolean, sort int, created_at timestamptz)`
+- `friends_party_questions` / `party_questions(id text pk, pack_id text fk, question text, answer text, accepted jsonb, hint text, sort int, published boolean)`
+- `friends_party_matches` / `party_matches(id uuid pk, room_code text, mode text, pack_id text, host_id uuid, winner_id uuid, settings jsonb, rounds jsonb, started_at timestamptz, finished_at timestamptz)`
+- `friends_party_match_players` / `party_match_players(match_id uuid fk, player_id uuid, display_name text, score int, rank int, is_winner bool, primary key(match_id, player_id))`
 
 RLS: packs/questions readable when published; matches/match_players readable by participants; all writes server-side only (service key in the Worker).

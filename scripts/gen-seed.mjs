@@ -7,7 +7,7 @@ import { TRIVIA_CONTENT } from '../../takeover/data/trivia-content.ts';
 const q = (s) => `'${String(s ?? '').replace(/'/g, "''")}'`;
 const j = (v) => `'${JSON.stringify(v).replace(/'/g, "''")}'::jsonb`;
 
-const schema = `-- Elso7ab Party schema (idempotent). Project tggilftggqetcxiadxwd.
+const schema = `-- Friends Party schema (idempotent). Project tggilftggqetcxiadxwd. Table names stay party_* until the friends_party_* rename migration runs; app/Worker code dual-reads both.
 -- Contract: takeover/docs/realtime-contract.md
 
 create table if not exists public.party_packs (

@@ -1,7 +1,7 @@
 /**
- * Seed data for the Elso7ab Party Autobus packs.
+ * Seed data for the Friends Party Autobus packs.
  * Edit this file to add new packs or categories. Pack ids and category
- * ids are stable — they are also seeded into Supabase party_packs.
+ * ids are stable — they are also seeded into Supabase party_packs (friends_party_packs after the DB rename).
  * Game content stays Arabic in both UI languages.
  */
 

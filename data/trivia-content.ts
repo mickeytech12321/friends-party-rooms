@@ -1,7 +1,7 @@
 import type { TriviaPack } from '@/lib/types';
 
 /**
- * Seed data for the Elso7ab Party Trivia packs.
+ * Seed data for the Friends Party Trivia packs.
  *
  * This file is editable seed data.
  * How to add a new pack:

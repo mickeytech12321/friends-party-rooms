@@ -5,7 +5,7 @@ import { profilePortraitUrl } from '@/lib/avatars';
 
 /**
  * A player's avatar: the shared cartoon portrait chosen on the central
- * accounts page when `seed` names one, otherwise Elso7ab's hue-gradient
+ * accounts page when `seed` names one, otherwise Friends Party's hue-gradient
  * initial (also the fallback if the image fails to load, and for
  * local/solo players who have no account picture).
  */

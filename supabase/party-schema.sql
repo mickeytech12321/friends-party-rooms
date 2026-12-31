@@ -1,4 +1,4 @@
--- Elso7ab Party schema (idempotent). Project tggilftggqetcxiadxwd.
+-- Friends Party schema (idempotent). Project tggilftggqetcxiadxwd. Table names stay party_* until the friends_party_* rename migration runs; app/Worker code dual-reads both.
 -- Contract: takeover/docs/realtime-contract.md
 
 create table if not exists public.party_packs (
