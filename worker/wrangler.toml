@@ -18,6 +18,8 @@ workers_dev = true
 SUPABASE_URL = "https://tggilftggqetcxiadxwd.supabase.co"
 WORKER_SERVICE_NAME = "friends-party-rooms"
 AI_JUDGE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+ADAPTION_DIAGNOSTIC_VARIANTS = "0"
+ADAPTION_PROXY_URL = "https://tggilftggqetcxiadxwd.supabase.co/functions/v1/friends-party-adaption-judge"
 
 [[durable_objects.bindings]]
 name = "PARTY_ROOM"

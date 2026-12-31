@@ -96,8 +96,11 @@ function answersMatch(answer, accepted) {
    3.1 Flash-Lite -> Gemini 3.5 Flash-Lite -> deterministic
    startsWithLetter judging. Any provider failure (429/quota, timeout,
    5xx, parse) moves to the next link; the game never blocks on AI.
-   Adaption needs the ADAPTION_API_KEY Worker secret and Gemini needs
-   GEMINI_API_KEY; an absent secret skips that provider silently. Host
+   Adaption's Cloudflare edge returns an empty 403 to direct Workers
+   egress, so production calls it through the authenticated Supabase Edge
+   Function in ADAPTION_PROXY_URL; ADAPTION_API_KEY then lives only in
+   Supabase Function secrets. Direct Worker calls remain a fallback when
+   no proxy is configured. Gemini needs GEMINI_API_KEY. Host
    override remains the final word. Trivia is untouched. */
 const JUDGE_MODEL_DEFAULT = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const ADAPTION_JUDGE_MODEL = 'nemotron-SEA-LION-v4.8-120b-a12b';
@@ -225,25 +228,96 @@ function adaptionResponseText(body) {
   return chunks.join('');
 }
 
-async function judgeCategoryAdaption(apiKey, categoryName, letter, answers, timeoutMs = 8000, fetchImpl = fetch) {
+const ADAPTION_DIAGNOSTIC_VARIANTS = [
+  'headers',
+  'pocketledger-shape',
+  'minimal-input',
+  'chat-completions',
+];
+
+function adaptionJudgeRequest(apiKey, categoryName, letter, answers, variant = 'current', proxy = null) {
+  const prompt = judgeUserPrompt(categoryName, letter, answers);
+  const headers = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${String(variant === 'supabase-proxy' ? proxy?.bearerKey || proxy?.serviceKey || '' : apiKey).trim()}`,
+  };
+  if (variant === 'supabase-proxy') {
+    // Pass Supabase's gateway with the publishable key + legacy service
+    // JWT. The Edge Function proves that JWT with Supabase Auth before
+    // spending Adaption credits.
+    headers.apikey = String(proxy?.publishableKey || proxy?.serviceKey || '').trim();
+    headers.authorization = `Bearer ${String(proxy?.bearerKey || proxy?.serviceKey || '').trim()}`;
+  }
+  if (variant !== 'current') {
+    headers.accept = 'application/json';
+    headers['accept-language'] = 'ar-EG,ar;q=0.9,en;q=0.8';
+    headers['user-agent'] = 'FriendsParty/1.0 (+https://friends-party-by-m1ckey.vercel.app)';
+  }
+  if (variant === 'chat-completions') {
+    return {
+      url: 'https://api.prod.adaptionlabs.ai/api/v1/chat/completions',
+      init: {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: ADAPTION_JUDGE_MODEL,
+          messages: [
+            { role: 'system', content: JUDGE_SYSTEM },
+            { role: 'user', content: prompt },
+          ],
+          temperature: 0,
+          max_tokens: 1200,
+          stream: false,
+        }),
+      },
+    };
+  }
+  let body;
+  if (variant === 'pocketledger-shape') {
+    body = {
+      model: ADAPTION_JUDGE_MODEL,
+      instructions: JUDGE_SYSTEM,
+      input: [{
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: prompt }],
+      }],
+      max_output_tokens: 800,
+      temperature: 0.1,
+      stream: false,
+      store: false,
+    };
+  } else if (variant === 'minimal-input') {
+    body = {
+      model: ADAPTION_JUDGE_MODEL,
+      input: `${JUDGE_SYSTEM}\n\n${prompt}`,
+    };
+  } else {
+    body = {
+      model: ADAPTION_JUDGE_MODEL,
+      instructions: JUDGE_SYSTEM,
+      input: prompt,
+      temperature: 0,
+      max_output_tokens: 1200,
+      store: false,
+    };
+  }
+  return {
+    url: variant === 'supabase-proxy' ? proxy?.url : ADAPTION_RESPONSES_URL,
+    init: { method: 'POST', headers, body: JSON.stringify(body) },
+  };
+}
+
+async function judgeCategoryAdaption(
+  apiKey, categoryName, letter, answers, timeoutMs = 8000, fetchImpl = fetch, variant = 'current', proxy = null,
+) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res;
   try {
-    res = await fetchImpl(ADAPTION_RESPONSES_URL, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${String(apiKey).trim()}`,
-      },
-      body: JSON.stringify({
-        model: ADAPTION_JUDGE_MODEL,
-        instructions: JUDGE_SYSTEM,
-        input: judgeUserPrompt(categoryName, letter, answers),
-        temperature: 0,
-        max_output_tokens: 1200,
-        store: false,
-      }),
+    const request = adaptionJudgeRequest(apiKey, categoryName, letter, answers, variant, proxy);
+    res = await fetchImpl(request.url, {
+      ...request.init,
       signal: controller.signal,
     });
   } catch (e) {
@@ -253,13 +327,43 @@ async function judgeCategoryAdaption(apiKey, categoryName, letter, answers, time
     clearTimeout(timer);
   }
   if (!res.ok) {
-    const errBody = await res.json().catch(() => null);
-    const detail = [errBody?.error?.code, errBody?.error?.type, errBody?.error?.message]
-      .filter((v) => typeof v === 'string' && v.trim())
-      .join(' ')
-      .replace(/pt_live_[A-Za-z0-9_-]+/g, '[redacted]')
-      .slice(0, 160);
-    throw new Error(`adaption judge http ${res.status}${detail ? ` ${detail}` : ''}`);
+    // Capture enough of Adaption's refusal to distinguish an API-level
+    // permission error (JSON) from an edge/WAF block (usually HTML/text),
+    // without ever exposing the key or returning a raw response body.
+    const raw = typeof res.text === 'function'
+      ? await res.text().catch(() => '')
+      : JSON.stringify(await res.json().catch(() => null) || '');
+    let errBody = null;
+    try { errBody = JSON.parse(raw); } catch { /* non-JSON refusal */ }
+    const header = (name) => {
+      try { return res.headers?.get?.(name) || ''; } catch { return ''; }
+    };
+    const meta = [
+      header('content-type') && `content-type=${header('content-type').split(';')[0]}`,
+      header('server') && `server=${header('server')}`,
+      header('cf-ray') && `cf-ray=${header('cf-ray')}`,
+      (header('x-request-id') || header('request-id')) &&
+        `request-id=${header('x-request-id') || header('request-id')}`,
+    ].filter(Boolean).join(' ');
+    const structured = [
+      errBody?.error?.code, errBody?.error?.type, errBody?.error?.message,
+      typeof errBody?.error === 'string' ? errBody.error : '',
+      errBody?.code, errBody?.type, errBody?.message, errBody?.detail, errBody?.title,
+      errBody?.bearer_len != null ? `bearer_len=${errBody.bearer_len}` : '',
+      errBody?.bearer_role ? `bearer_role=${errBody.bearer_role}` : '',
+      errBody?.apikey_len != null ? `apikey_len=${errBody.apikey_len}` : '',
+      errBody?.judge_secret_len != null ? `judge_secret_len=${errBody.judge_secret_len}` : '',
+      Array.isArray(errBody?.accepted_lens) ? `accepted_lens=${errBody.accepted_lens.join(',')}` : '',
+    ].filter((v) => typeof v === 'string' && v.trim()).join(' ');
+    const detail = (structured || raw.replace(/<[^>]+>/g, ' '))
+      .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+      .replace(/\b(?:pt_live|sk|api[_-]?key)[-_A-Za-z0-9]{8,}\b/gi, '[redacted]')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 240);
+    throw new Error(
+      `adaption judge http ${res.status}${meta ? ` [${meta}]` : ''}${detail ? ` ${detail}` : ''}`,
+    );
   }
   const body = await res.json().catch(() => null);
   if (body?.error) throw new Error('adaption judge error');
@@ -330,12 +434,34 @@ function enforceCanonicalLetter(verdicts, letter) {
    every link fails (caller then uses deterministic judging). */
 async function judgeCategoryChain(env, model, categoryName, letter, answers, timeoutMs = 8000, fetchImpl = fetch) {
   const attempts = [];
-  if (env.ADAPTION_API_KEY) {
-    try {
-      const r = await judgeCategoryAdaption(env.ADAPTION_API_KEY, categoryName, letter, answers, timeoutMs, fetchImpl);
-      return { ...r, verdicts: enforceCanonicalLetter(r.verdicts, letter), provider: ADAPTION_JUDGE_PROVIDER, attempts };
-    } catch (e) {
-      attempts.push({ provider: ADAPTION_JUDGE_PROVIDER, error: String(e?.message || e).slice(0, 120) });
+  const proxySecret = env.FRIENDS_PARTY_SUPABASE_SECRET_KEY || env.SUPABASE_SECRET_KEY;
+  const adaptionProxy = env.ADAPTION_PROXY_URL && (proxySecret || env.SUPABASE_SERVICE_KEY)
+    ? {
+        url: env.ADAPTION_PROXY_URL,
+        serviceKey: proxySecret || env.SUPABASE_SERVICE_KEY,
+        bearerKey: env.SUPABASE_SERVICE_KEY || proxySecret,
+        publishableKey: env.SUPABASE_PUBLISHABLE_KEY || '',
+      }
+    : null;
+  if (env.ADAPTION_API_KEY || adaptionProxy) {
+    const variants = adaptionProxy
+      ? ['supabase-proxy']
+      : env.ADAPTION_DIAGNOSTIC_VARIANTS === '1'
+        ? ['current', ...ADAPTION_DIAGNOSTIC_VARIANTS]
+        : ['current'];
+    for (const variant of variants) {
+      try {
+        const r = await judgeCategoryAdaption(
+          env.ADAPTION_API_KEY, categoryName, letter, answers, timeoutMs, fetchImpl, variant, adaptionProxy,
+        );
+        return { ...r, verdicts: enforceCanonicalLetter(r.verdicts, letter), provider: ADAPTION_JUDGE_PROVIDER, attempts };
+      } catch (e) {
+        const error = String(e?.message || e).slice(0, 360);
+        attempts.push({ provider: ADAPTION_JUDGE_PROVIDER, variant, error });
+        // Diagnostic variants only distinguish request-shape/edge refusals.
+        // A non-403 failure is already conclusive enough to fall back.
+        if (!error.includes('http 403')) break;
+      }
     }
   }
   if (env.AI) {
@@ -364,7 +490,7 @@ async function judgeCategoryChain(env, model, categoryName, letter, answers, tim
   throw err;
 }
 
-export { ADAPTION_JUDGE_MODEL, ADAPTION_JUDGE_PROVIDER, ADAPTION_RESPONSES_URL, adaptionResponseText, judgeCacheKey, judgeCategoryAdaption, judgeCategoryChain, judgeCategoryGemini, parseJudgeVerdicts, enforceCanonicalLetter };
+export { ADAPTION_DIAGNOSTIC_VARIANTS, ADAPTION_JUDGE_MODEL, ADAPTION_JUDGE_PROVIDER, ADAPTION_RESPONSES_URL, adaptionJudgeRequest, adaptionResponseText, judgeCacheKey, judgeCategoryAdaption, judgeCategoryChain, judgeCategoryGemini, parseJudgeVerdicts, enforceCanonicalLetter };
 
 /* ---------------- JWT verification (Supabase JWKS) ---------------- */
 let jwksCache = { keys: null, at: 0 };
@@ -1289,7 +1415,7 @@ export class PartyRoom {
   async reveal() {
     const room = this.room;
     if (room.phase !== 'playing' && room.phase !== 'grace') return;
-    if (room.settings.mode === 'autobus' && (this.env.ADAPTION_API_KEY || this.env.AI || this.env.GEMINI_API_KEY) && !room.judgeInfo) {
+    if (room.settings.mode === 'autobus' && (this.env.ADAPTION_PROXY_URL || this.env.ADAPTION_API_KEY || this.env.AI || this.env.GEMINI_API_KEY) && !room.judgeInfo) {
       room.phase = 'judging';
       room.judgingStartedAt = Date.now();
       room.endsAt = 0;
@@ -1314,7 +1440,7 @@ export class PartyRoom {
 
   async runAiJudging() {
     const room = this.room;
-    const model = this.env.ADAPTION_API_KEY ? ADAPTION_JUDGE_MODEL : (this.env.AI_JUDGE_MODEL || JUDGE_MODEL_DEFAULT);
+    const model = (this.env.ADAPTION_PROXY_URL || this.env.ADAPTION_API_KEY) ? ADAPTION_JUDGE_MODEL : (this.env.AI_JUDGE_MODEL || JUDGE_MODEL_DEFAULT);
     const started = Date.now();
     const info = {
       usedAi: false, calls: 0, cached: 0, sharedCached: 0, judged: 0,

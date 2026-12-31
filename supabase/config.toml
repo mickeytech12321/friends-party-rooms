@@ -1,0 +1,4 @@
+# The function verifies the project's new secret API key itself.
+# Supabase's gateway JWT check cannot validate sb_secret keys as JWTs.
+[functions.friends-party-adaption-judge]
+verify_jwt = false

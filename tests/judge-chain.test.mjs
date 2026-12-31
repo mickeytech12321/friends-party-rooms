@@ -15,7 +15,13 @@ const verdictJson = JSON.stringify([
 const answers = ['بونس', 'موريتانيا'];
 
 function jsonResponse(body, status = 200) {
-  return { ok: status >= 200 && status < 300, status, json: async () => body };
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    text: async () => JSON.stringify(body),
+    json: async () => body,
+  };
 }
 
 test('Adaption Nemotron is primary and uses the Responses API shape', async () => {
@@ -119,5 +125,79 @@ test('Workers AI fallback uses a Workers model, not the Adaption model id', asyn
   );
   assert.equal(result.provider, 'workers-ai');
   assert.equal(workersModel, '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
-  assert.match(result.attempts[0].error, /http 401 invalid_api_key bad key/);
+  assert.match(result.attempts[0].error, /http 401 \[content-type=application\/json\] invalid_api_key bad key/);
+});
+
+test('Adaption non-JSON refusal keeps sanitized edge diagnostics', async () => {
+  const env = {
+    ADAPTION_API_KEY: 'test-only-placeholder',
+    AI: { run: async () => ({ response: verdictJson, usage: {} }) },
+  };
+  const result = await judgeCategoryChain(
+    env, '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'بلد', 'ت', answers, 8000,
+    async () => ({
+      ok: false,
+      status: 403,
+      headers: new Headers({
+        'content-type': 'text/html; charset=UTF-8',
+        server: 'cloudflare',
+        'cf-ray': 'test-ray',
+      }),
+      text: async () => '<html><title>Attention Required!</title><body>Sorry, you have been blocked</body></html>',
+      json: async () => { throw new Error('not json'); },
+    }),
+  );
+  assert.equal(result.provider, 'workers-ai');
+  assert.match(result.attempts[0].error, /http 403 \[content-type=text\/html server=cloudflare cf-ray=test-ray\]/);
+  assert.match(result.attempts[0].error, /Attention Required! Sorry, you have been blocked/);
+});
+
+test('diagnostic mode tries request variants only after Adaption 403', async () => {
+  const seen = [];
+  const env = {
+    ADAPTION_API_KEY: 'test-only-placeholder',
+    ADAPTION_DIAGNOSTIC_VARIANTS: '1',
+  };
+  const result = await judgeCategoryChain(
+    env, '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'بلد', 'ت', answers, 8000,
+    async (url, init) => {
+      seen.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+      if (seen.length < 3) {
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ server: 'cloudflare', 'cf-ray': `ray-${seen.length}` }),
+          text: async () => '',
+          json: async () => { throw new Error('empty'); },
+        };
+      }
+      return jsonResponse({ output_text: verdictJson });
+    },
+  );
+  assert.equal(result.provider, 'adaption-nemotron');
+  assert.deepEqual(result.attempts.map((a) => a.variant), ['current', 'headers']);
+  assert.equal(seen[1].headers['user-agent'], 'FriendsParty/1.0 (+https://friends-party-by-m1ckey.vercel.app)');
+  assert.equal(seen[2].body.input[0].content[0].type, 'input_text');
+});
+
+test('Supabase proxy egress is preferred and authenticated with the service key', async () => {
+  let request;
+  const result = await judgeCategoryChain(
+    {
+      ADAPTION_PROXY_URL: 'https://example.supabase.co/functions/v1/friends-party-adaption-judge',
+      SUPABASE_SERVICE_KEY: 'service-placeholder',
+      FRIENDS_PARTY_SUPABASE_SECRET_KEY: 'secret-placeholder',
+      SUPABASE_PUBLISHABLE_KEY: 'publishable-placeholder',
+    },
+    '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'بلد', 'ت', answers, 8000,
+    async (url, init) => {
+      request = { url, init, body: JSON.parse(init.body) };
+      return jsonResponse({ output_text: verdictJson });
+    },
+  );
+  assert.equal(result.provider, 'adaption-nemotron');
+  assert.equal(request.url, 'https://example.supabase.co/functions/v1/friends-party-adaption-judge');
+  assert.equal(request.init.headers.authorization, 'Bearer service-placeholder');
+  assert.equal(request.init.headers.apikey, 'publishable-placeholder');
+  assert.equal(request.body.model, ADAPTION_JUDGE_MODEL);
 });
