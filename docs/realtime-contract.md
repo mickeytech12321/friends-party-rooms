@@ -1,4 +1,4 @@
-# Elso7ab Party realtime contract v1
+# Friends Party realtime contract v1
 
 This is the binding contract between the Next.js client and the Cloudflare Worker/PartyRoom Durable Object.
 

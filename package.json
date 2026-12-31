@@ -2,7 +2,7 @@
   "name": "elso7ab-party",
   "version": "1.0.0",
   "private": true,
-  "description": "Elso7ab Party (الصحاب Party) — an Arabic party-game platform by m1ckey",
+  "description": "Friends Party (فريندز بارتي) — an Arabic party-game platform by m1ckey",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

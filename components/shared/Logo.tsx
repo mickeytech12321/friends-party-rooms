@@ -1,5 +1,5 @@
 /**
- * Elso7ab Party logo: a friendly party bus with smiling friends in the
+ * Friends Party logo: a friendly party bus with smiling friends in the
  * windows, confetti and a party hat. Two variants: full lockup + icon.
  */
 
@@ -11,7 +11,7 @@ export function LogoIcon({ size = 48, className }: { size?: number; className?: 
       height={size}
       className={className}
       role="img"
-      aria-label="الصحاب Party"
+      aria-label="فريندز بارتي"
     >
       {/* confetti */}
       <g>
@@ -63,11 +63,11 @@ export function LogoIcon({ size = 48, className }: { size?: number; className?: 
 
 export function LogoFull({ iconSize = 52 }: { iconSize?: number }) {
   return (
-    <span className="inline-flex items-center gap-2.5" role="img" aria-label="الصحاب Party by m1ckey">
+    <span className="inline-flex items-center gap-2.5" role="img" aria-label="Friends Party by m1ckey">
       <LogoIcon size={iconSize} />
       <span className="flex flex-col leading-none">
         <span className="flex items-baseline gap-1.5">
-          <span className="text-2xl font-black text-ink">الصحاب</span>
+          <span className="text-2xl font-black text-ink">فريندز</span>
           <span className="text-sm font-black tracking-[0.18em] text-teal">PARTY</span>
         </span>
         <span className="mt-1 text-[11px] font-bold tracking-wide text-muted">by m1ckey</span>

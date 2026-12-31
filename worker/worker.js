@@ -1,4 +1,4 @@
-// Elso7ab Party realtime Worker + PartyRoom Durable Object.
+// Friends Party realtime Worker + PartyRoom Durable Object. Internal Worker/DO names stay unchanged for compatibility.
 // Contract: takeover/docs/realtime-contract.md (protocolVersion 1).
 // Env: SUPABASE_URL (plain), SUPABASE_SERVICE_KEY (secret), PARTY_ROOM (DO binding).
 
@@ -84,13 +84,17 @@ function answersMatch(answer, accepted) {
    reads/writes (key: category|letter|normalized answer), so a verdict
    paid for in one room is free in every other room. Cache reads/writes
    are best-effort and never block judging. Provider chain per category:
-   Workers AI (llama-3.3-70b) -> Gemini 3.1 Flash-Lite -> Gemini 3.5
-   Flash-Lite -> deterministic startsWithLetter judging. Any provider
-   failure (429/quota, timeout, 5xx, parse) moves to the next link; the
-   game never blocks on AI. Gemini needs the GEMINI_API_KEY Worker
-   secret; absent secret skips Gemini silently. Host override remains
-   the final word. Trivia is untouched. */
+   Adaption Nemotron SEA LION -> Workers AI (llama-3.3-70b) -> Gemini
+   3.1 Flash-Lite -> Gemini 3.5 Flash-Lite -> deterministic
+   startsWithLetter judging. Any provider failure (429/quota, timeout,
+   5xx, parse) moves to the next link; the game never blocks on AI.
+   Adaption needs the ADAPTION_API_KEY Worker secret and Gemini needs
+   GEMINI_API_KEY; an absent secret skips that provider silently. Host
+   override remains the final word. Trivia is untouched. */
 const JUDGE_MODEL_DEFAULT = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+const ADAPTION_JUDGE_MODEL = 'nemotron-SEA-LION-v4.8-120b-a12b';
+const ADAPTION_JUDGE_PROVIDER = 'adaption-nemotron';
+const ADAPTION_RESPONSES_URL = 'https://api.prod.adaptionlabs.ai/api/v1/responses';
 // Estimated Neurons per million tokens (in/out) for usage reporting only.
 const JUDGE_NEURONS_PER_M = {
   '@cf/zai-org/glm-4.7-flash': [5500, 36400],
@@ -183,11 +187,70 @@ async function judgeCategory(ai, model, categoryName, letter, answers, timeoutMs
 }
 
 function judgeCacheKey(categoryName, letter, answer) {
-  // v3: prompt tightened again 2026-12-22 late night (canonical must be a
-  // real in-category word: كنفر->كنغر not كنف; كاغور->كافور accepted).
-  // Version prefix orphans verdicts cached under older prompts in both
-  // L1 and shared KV.
-  return `v3|${categoryName}|${letter}|${normalizeArabic(answer)}`;
+  // v4: Nemotron SEA LION became the primary judge 2026-12-31. The new
+  // prefix orphans verdicts cached under older model chains in both L1
+  // and shared KV, so old verdicts never masquerade as Nemotron verdicts.
+  return `v4|${categoryName}|${letter}|${normalizeArabic(answer)}`;
+}
+
+/* Adaption primary link. The key comes only from the ADAPTION_API_KEY
+   Worker secret and is never logged or returned to clients. */
+function adaptionResponseText(body) {
+  if (!body || typeof body !== 'object') return '';
+  if (typeof body.output_text === 'string' && body.output_text.trim()) return body.output_text;
+  const chunks = [];
+  const collect = (value) => {
+    if (!value) return;
+    if (typeof value === 'string') { chunks.push(value); return; }
+    if (Array.isArray(value)) { value.forEach(collect); return; }
+    if (typeof value !== 'object') return;
+    if ((value.type === 'output_text' || value.type === 'text') && typeof value.text === 'string') {
+      chunks.push(value.text);
+      return;
+    }
+    if (typeof value.output_text === 'string') chunks.push(value.output_text);
+    if (value.content) collect(value.content);
+    if (value.message?.content) collect(value.message.content);
+  };
+  collect(body.output);
+  if (!chunks.length && Array.isArray(body.choices)) collect(body.choices);
+  return chunks.join('');
+}
+
+async function judgeCategoryAdaption(apiKey, categoryName, letter, answers, timeoutMs = 8000, fetchImpl = fetch) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetchImpl(ADAPTION_RESPONSES_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: ADAPTION_JUDGE_MODEL,
+        instructions: JUDGE_SYSTEM,
+        input: judgeUserPrompt(categoryName, letter, answers),
+        temperature: 0,
+        max_output_tokens: 1200,
+        store: false,
+      }),
+      signal: controller.signal,
+    });
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('adaption judge timeout');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) throw new Error(`adaption judge http ${res.status}`);
+  const body = await res.json().catch(() => null);
+  if (body?.error) throw new Error('adaption judge error');
+  const text = adaptionResponseText(body);
+  const verdicts = parseJudgeVerdicts(text, answers.length);
+  if (!verdicts) { const e = new Error('adaption judge parse failure'); e.raw = text.slice(0, 800); throw e; }
+  return { verdicts, usage: body?.usage || null, raw: text };
 }
 
 /* Gemini fallback links. Same prompt + verdict schema as Workers AI.
@@ -251,6 +314,14 @@ function enforceCanonicalLetter(verdicts, letter) {
    every link fails (caller then uses deterministic judging). */
 async function judgeCategoryChain(env, model, categoryName, letter, answers, timeoutMs = 8000, fetchImpl = fetch) {
   const attempts = [];
+  if (env.ADAPTION_API_KEY) {
+    try {
+      const r = await judgeCategoryAdaption(env.ADAPTION_API_KEY, categoryName, letter, answers, timeoutMs, fetchImpl);
+      return { ...r, verdicts: enforceCanonicalLetter(r.verdicts, letter), provider: ADAPTION_JUDGE_PROVIDER, attempts };
+    } catch (e) {
+      attempts.push({ provider: ADAPTION_JUDGE_PROVIDER, error: String(e?.message || e).slice(0, 120) });
+    }
+  }
   if (env.AI) {
     try {
       const r = await judgeCategory(env.AI, model, categoryName, letter, answers, timeoutMs);
@@ -274,7 +345,7 @@ async function judgeCategoryChain(env, model, categoryName, letter, answers, tim
   throw err;
 }
 
-export { judgeCategoryChain, judgeCategoryGemini, parseJudgeVerdicts, enforceCanonicalLetter };
+export { ADAPTION_JUDGE_MODEL, ADAPTION_JUDGE_PROVIDER, ADAPTION_RESPONSES_URL, adaptionResponseText, judgeCacheKey, judgeCategoryAdaption, judgeCategoryChain, judgeCategoryGemini, parseJudgeVerdicts, enforceCanonicalLetter };
 
 /* ---------------- JWT verification (Supabase JWKS) ---------------- */
 let jwksCache = { keys: null, at: 0 };
@@ -1156,7 +1227,7 @@ export class PartyRoom {
   async reveal() {
     const room = this.room;
     if (room.phase !== 'playing' && room.phase !== 'grace') return;
-    if (room.settings.mode === 'autobus' && (this.env.AI || this.env.GEMINI_API_KEY) && !room.judgeInfo) {
+    if (room.settings.mode === 'autobus' && (this.env.ADAPTION_API_KEY || this.env.AI || this.env.GEMINI_API_KEY) && !room.judgeInfo) {
       room.phase = 'judging';
       room.judgingStartedAt = Date.now();
       room.endsAt = 0;
@@ -1181,14 +1252,14 @@ export class PartyRoom {
 
   async runAiJudging() {
     const room = this.room;
-    const model = this.env.AI_JUDGE_MODEL || JUDGE_MODEL_DEFAULT;
+    const model = this.env.ADAPTION_API_KEY ? ADAPTION_JUDGE_MODEL : (this.env.AI_JUDGE_MODEL || JUDGE_MODEL_DEFAULT);
     const started = Date.now();
     const info = {
       usedAi: false, calls: 0, cached: 0, sharedCached: 0, judged: 0,
       estNeurons: 0, ms: 0, model, fallback: false,
       // Which provider judged each category (observability only).
       provider: 'deterministic',
-      providers: { 'workers-ai': 0, 'gemini-3.1': 0, 'gemini-3.5': 0, cache: 0, deterministic: 0 },
+      providers: { 'adaption-nemotron': 0, 'workers-ai': 0, 'gemini-3.1': 0, 'gemini-3.5': 0, cache: 0, deterministic: 0 },
     };
     room.judgeInfo = info;
     const players = Object.values(room.players).filter((p) => p.status === 'active');

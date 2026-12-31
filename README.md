@@ -1,4 +1,4 @@
-# Elso7ab Party — الصحاب Party by m1ckey
+# Friends Party — فريندز بارتي by m1ckey
 
 An Arabic party-game platform in the spirit of Sporcle Party: friends join a room with a 6-character code, pick a mode and a content pack, and compete in fast, funny rounds. Arabic (Egyptian dialect) is the default UI language with full RTL; an EN toggle flips the interface to English while game content stays Arabic.
 
@@ -54,3 +54,8 @@ Hybrid backend: **Supabase** for accounts and persistent data, **Cloudflare Work
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Publishable anon key (never the service key) |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Cloudflare Turnstile site key; email auth is disabled without it |
 | `NEXT_PUBLIC_PARTY_WORKER_URL` | Realtime Worker base URL; absent = mock demo mode |
+
+
+## Autobus AI judge
+
+The Worker judges each Autobus category in one batch. Provider order is Adaption Nemotron SEA LION (`nemotron-SEA-LION-v4.8-120b-a12b`, only when the `ADAPTION_API_KEY` Worker secret exists), then Workers AI, Gemini Flash-Lite fallbacks, and deterministic judging. Set `ADAPTION_API_KEY` only as a Cloudflare Worker secret; never commit or paste its value into code.

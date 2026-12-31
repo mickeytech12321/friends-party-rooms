@@ -31,7 +31,7 @@ export function Navbar() {
   return (
     <header className="fixed inset-x-0 top-0 z-50 border-b border-line/70 bg-bg/85 backdrop-blur-md">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-        <Link href="/" aria-label="الصحاب Party" onClick={() => setMenuOpen(false)}>
+        <Link href="/" aria-label="فريندز بارتي" onClick={() => setMenuOpen(false)}>
           <LogoFull iconSize={46} />
         </Link>
 

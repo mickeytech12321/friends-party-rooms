@@ -16,9 +16,9 @@ const cairo = Cairo({
 });
 
 export const metadata: Metadata = {
-  title: 'الصحاب Party — Elso7ab Party by m1ckey',
+  title: 'Friends Party — فريندز بارتي by m1ckey',
   description:
-    'منصة ألعاب الصحاب: أتوبيس كومبليت ورهان المعرفة. اعمل أوضة، ابعت الكود لصحابك، والعبوا سوا من أي مكان.',
+    'منصة ألعاب للأصحاب: أتوبيس كومبليت ورهان المعرفة. اعمل أوضة، ابعت الكود لصحابك، والعبوا سوا من أي مكان.',
   manifest: '/manifest.webmanifest',
   icons: {
     icon: [
@@ -27,7 +27,7 @@ export const metadata: Metadata = {
     ],
     apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
   },
-  appleWebApp: { capable: true, title: 'الصحاب Party', statusBarStyle: 'black-translucent' },
+  appleWebApp: { capable: true, title: 'فريندز بارتي', statusBarStyle: 'black-translucent' },
 };
 
 export const viewport: Viewport = {

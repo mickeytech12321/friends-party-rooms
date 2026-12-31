@@ -1,4 +1,4 @@
-/* Elso7ab Party service worker: offline fallback + static asset cache. */
+/* Friends Party service worker: offline fallback + static asset cache. */
 const CACHE = 'elso7ab-v1';
 const CORE = ['/offline'];
 
