@@ -104,3 +104,20 @@ test('canonical-letter guardrail still applies to Nemotron verdicts', async () =
 test('judge cache keys use the v4 Nemotron-era namespace', () => {
   assert.match(judgeCacheKey('بلد', 'ت', 'تونس'), /^v4\|بلد\|ت\|/);
 });
+
+
+test('Workers AI fallback uses a Workers model, not the Adaption model id', async () => {
+  let workersModel = '';
+  const env = {
+    ADAPTION_API_KEY: ' test-key ',
+    AI_JUDGE_MODEL: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    AI: { run: async (model) => { workersModel = model; return { response: verdictJson, usage: {} }; } },
+  };
+  const result = await judgeCategoryChain(
+    env, ADAPTION_JUDGE_MODEL, 'بلد', 'ت', answers, 8000,
+    async () => jsonResponse({ error: { code: 'invalid_api_key', message: 'bad key' } }, 401),
+  );
+  assert.equal(result.provider, 'workers-ai');
+  assert.equal(workersModel, '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+  assert.match(result.attempts[0].error, /http 401 invalid_api_key bad key/);
+});

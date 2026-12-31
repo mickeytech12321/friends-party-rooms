@@ -226,7 +226,7 @@ async function judgeCategoryAdaption(apiKey, categoryName, letter, answers, time
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        authorization: `Bearer ${apiKey}`,
+        authorization: `Bearer ${String(apiKey).trim()}`,
       },
       body: JSON.stringify({
         model: ADAPTION_JUDGE_MODEL,
@@ -244,7 +244,15 @@ async function judgeCategoryAdaption(apiKey, categoryName, letter, answers, time
   } finally {
     clearTimeout(timer);
   }
-  if (!res.ok) throw new Error(`adaption judge http ${res.status}`);
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null);
+    const detail = [errBody?.error?.code, errBody?.error?.type, errBody?.error?.message]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join(' ')
+      .replace(/pt_live_[A-Za-z0-9_-]+/g, '[redacted]')
+      .slice(0, 160);
+    throw new Error(`adaption judge http ${res.status}${detail ? ` ${detail}` : ''}`);
+  }
   const body = await res.json().catch(() => null);
   if (body?.error) throw new Error('adaption judge error');
   const text = adaptionResponseText(body);
@@ -324,7 +332,10 @@ async function judgeCategoryChain(env, model, categoryName, letter, answers, tim
   }
   if (env.AI) {
     try {
-      const r = await judgeCategory(env.AI, model, categoryName, letter, answers, timeoutMs);
+      const workersModel = typeof model === 'string' && model.startsWith('@cf/')
+        ? model
+        : (env.AI_JUDGE_MODEL || JUDGE_MODEL_DEFAULT);
+      const r = await judgeCategory(env.AI, workersModel, categoryName, letter, answers, timeoutMs);
       return { ...r, verdicts: enforceCanonicalLetter(r.verdicts, letter), provider: 'workers-ai', attempts };
     } catch (e) {
       attempts.push({ provider: 'workers-ai', error: String(e?.message || e).slice(0, 120) });
@@ -1259,6 +1270,7 @@ export class PartyRoom {
       estNeurons: 0, ms: 0, model, fallback: false,
       // Which provider judged each category (observability only).
       provider: 'deterministic',
+      attempts: [],
       providers: { 'adaption-nemotron': 0, 'workers-ai': 0, 'gemini-3.1': 0, 'gemini-3.5': 0, cache: 0, deterministic: 0 },
     };
     room.judgeInfo = info;
@@ -1315,10 +1327,11 @@ export class PartyRoom {
         if (byKey.size) info.providers.cache++;
         return;
       }
-      const { verdicts, usage, provider } = await judgeCategoryChain(
+      const { verdicts, usage, provider, attempts = [] } = await judgeCategoryChain(
         this.env, model, c.name, room.letter, toJudge.map((e) => e.ans), 8000,
       );
       info.calls++;
+      for (const attempt of attempts) info.attempts.push({ category: c.name, ...attempt });
       info.providers[provider] = (info.providers[provider] || 0) + 1;
       info.judged += toJudge.reduce((n, e) => n + e.pids.length, 0);
       const rates = provider === 'workers-ai' ? JUDGE_NEURONS_PER_M[model] : null;
